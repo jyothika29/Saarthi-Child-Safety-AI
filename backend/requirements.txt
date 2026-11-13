@@ -1,0 +1,7 @@
+# ==============================================================
+# Saarthi Child Safety AI - Backend & Engine Dependencies
+# ==============================================================
+# Run from repository root: pip install -r requirements.txt
+# Or run from backend directory: pip install -r requirements.txt
+
+-r ../requirements.txt

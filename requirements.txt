@@ -1,0 +1,49 @@
+# ==============================================================
+# Saarthi Child Safety AI - Dependencies
+# ==============================================================
+# Setup Instructions:
+#   1. Create & activate virtual environment:
+#        python -m venv venv
+#        .\venv\Scripts\Activate.ps1    (Windows PowerShell)
+#        source venv/bin/activate        (Linux / macOS)
+#
+#   2. Install all dependencies:
+#        pip install -r requirements.txt
+#
+#   Note for NVIDIA GPU users:
+#   If you want GPU / CUDA acceleration for PyTorch, install the CUDA build first:
+#        pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
+# ==============================================================
+
+# Core AI & Deep Learning
+torch>=2.0.0
+torchvision>=0.15.0
+ultralytics>=8.0.0
+onnx>=1.14.0
+onnxruntime>=1.15.0
+huggingface-hub>=0.20.0
+
+# Computer Vision & Image Processing
+opencv-python>=4.8.0
+pillow>=10.0.0
+
+# Scientific Computing & Data Processing
+numpy>=1.24.0
+scipy>=1.10.0
+scikit-learn>=1.3.0
+matplotlib>=3.7.0
+tqdm>=4.65.0
+
+# Backend API & Web Framework
+fastapi>=0.100.0
+uvicorn[standard]>=0.22.0
+pydantic>=2.0.0
+python-dotenv>=1.0.0
+requests>=2.28.0
+
+# Database & ORM (PostgreSQL)
+SQLAlchemy>=2.0.0
+psycopg2-binary>=2.9.0
+
+# Documentation & Report Generation
+python-docx>=1.0.0
