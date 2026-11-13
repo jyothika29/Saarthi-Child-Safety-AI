@@ -145,7 +145,7 @@ def main():
     print("=" * 55)
     print("SARAATHI FIRE AND SMOKE DETECTION")
     print("=" * 55)
-    print("[INFO] Optimized CPU mode")
+    print("[INFO] NVIDIA GPU mode")
     print(f"[INFO] Inference size: {INFERENCE_SIZE}")
     print(
         "[INFO] Inference frequency: "
@@ -165,6 +165,8 @@ def main():
         )
 
         model = YOLO(weights_path)
+        model.to("cuda:0")
+        print("[INFO] Model device:", next(model.model.parameters()).device)
 
         print("[OK] Model loaded.")
         print("Classes:", model.names)
@@ -225,7 +227,7 @@ def main():
         print("[4/4] Detection engine started.")
         print("Video: http://127.0.0.1:8001/video_feed")
         print("Health: http://127.0.0.1:8001/stream_health")
-        print("Press Q in the OpenCV window to stop.")
+        print("Press Ctrl+C in this terminal to stop.")
         print("")
 
         # ----------------------------------------------
@@ -252,15 +254,15 @@ def main():
 
             consecutive_frame_failures = 0
             frame_count += 1
-
             # Run YOLO only once every N frames.
             if frame_count % INFERENCE_EVERY_N_FRAMES == 0:
 
+                print("Inference device:", next(model.model.parameters()).device)
                 results = model.predict(
                     source=frame,
                     conf=CONFIDENCE_THRESHOLD,
                     imgsz=INFERENCE_SIZE,
-                    device="cpu",
+                    device="cuda:0",
                     max_det=10,
                     verbose=False,
                 )
@@ -375,20 +377,6 @@ def main():
                 with frame_lock:
                     latest_jpeg = buffer.tobytes()
 
-            # ----------------------------------------------
-            # DISPLAY LOCAL CAMERA WINDOW
-            # ----------------------------------------------
-
-            cv2.imshow(
-                "Saraathi - Fire and Smoke Detection",
-                frame,
-            )
-
-            key = cv2.waitKey(1) & 0xFF
-
-            if key == ord("q"):
-                print("[STOP] Q key pressed.")
-                break
 
     except KeyboardInterrupt:
         print("[STOP] Ctrl+C received.")
@@ -403,7 +391,6 @@ def main():
         if camera is not None:
             camera.release()
 
-        cv2.destroyAllWindows()
 
         with frame_lock:
             latest_jpeg = None

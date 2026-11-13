@@ -1,15 +1,16 @@
-
-import cv2
-import requests
+import argparse
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import cv2
+import requests
+
 # ==================================================
 # 1. CONFIGURATION
 # ==================================================
-
-BASE_DIR = Path(__file__).parent
+BASE_DIR = Path(__file__).resolve().parent
 MODEL_DIR = BASE_DIR / "models"
 FACES_DIR = BASE_DIR / "known_faces"
 
@@ -22,15 +23,14 @@ EVENTS_URL = f"{API_BASE_URL}/events"
 
 CAMERA_ID = "camera_01"
 
-SIMILARITY_THRESHOLD = 0.363
-RETRY_SECONDS = 10
-UNKNOWN_ALERT_COOLDOWN = 10
-API_TIMEOUT = 3
+SIMILARITY_THRESHOLD = 0.363  # OpenCV Zoo recommended cosine similarity threshold
+ATTENDANCE_COOLDOWN_SECONDS = 30  # Don't re-log attendance for same child within 30s
+UNKNOWN_ALERT_COOLDOWN = 15
+API_TIMEOUT = 3.0
 
 # ==================================================
 # 2. CHECK REQUIRED FILES
 # ==================================================
-
 if not YUNET.exists():
     raise FileNotFoundError(f"YuNet model not found: {YUNET}")
 
@@ -38,92 +38,77 @@ if not SFACE.exists():
     raise FileNotFoundError(f"SFace model not found: {SFACE}")
 
 if not FACES_DIR.exists():
-    raise FileNotFoundError(f"Known faces folder not found: {FACES_DIR}")
+    FACES_DIR.mkdir(parents=True, exist_ok=True)
 
 # ==================================================
 # 3. INITIALIZE FACE MODELS
 # ==================================================
-
 detector = cv2.FaceDetectorYN.create(
-    str(YUNET), "", (320, 320), 0.85, 0.3, 5000
+    str(YUNET), "", (320, 320), 0.60, 0.3, 5000
 )
-
 recognizer = cv2.FaceRecognizerSF.create(str(SFACE), "")
 
 # ==================================================
-# 4. LOAD REGISTERED FACE FEATURES
+# 4. LOAD REGISTERED CHILD FACE FEATURES
 # ==================================================
+def load_known_faces():
+    known = {}
+    if not FACES_DIR.exists():
+        return known
 
-known_faces = {}
-
-for child_folder in FACES_DIR.iterdir():
-    if not child_folder.is_dir():
-        continue
-
-    features = []
-
-    for image_path in child_folder.glob("*"):
-        if image_path.suffix.lower() not in {
-            ".jpg", ".jpeg", ".png"
-        }:
+    for child_folder in FACES_DIR.iterdir():
+        if not child_folder.is_dir():
             continue
 
-        image = cv2.imread(str(image_path))
+        features = []
+        for image_path in child_folder.glob("*"):
+            if image_path.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
+                continue
 
-        if image is None:
-            print(f"[WARNING] Cannot read image: {image_path.name}")
-            continue
+            image = cv2.imread(str(image_path))
+            if image is None:
+                continue
 
-        h, w = image.shape[:2]
-        detector.setInputSize((w, h))
-        _, faces = detector.detect(image)
+            h, w = image.shape[:2]
+            detector.setInputSize((w, h))
+            _, faces = detector.detect(image)
 
-        if faces is None or len(faces) != 1:
-            print(f"[WARNING] Skipping image: {image_path.name}")
-            continue
+            if faces is None or len(faces) < 1:
+                continue
 
-        aligned = recognizer.alignCrop(image, faces[0])
-        feature = recognizer.feature(aligned)
-        features.append(feature)
+            aligned = recognizer.alignCrop(image, faces[0])
+            feat = recognizer.feature(aligned)
+            features.append(feat)
 
-    if features:
-        known_faces[child_folder.name] = features
+        if features:
+            known[child_folder.name] = features
+            print(f"[REGISTERED] {child_folder.name}: {len(features)} reference photos loaded")
 
-print("Registered IDs:", list(known_faces.keys()))
+    return known
 
-if not known_faces:
-    raise RuntimeError(
-        "No usable reference faces found. "
-        "Check the images in the known_faces folder."
-    )
+known_faces = load_known_faces()
+print(f"Total enrolled children: {len(known_faces)} -> {list(known_faces.keys())}")
 
 # ==================================================
-# 5. ATTENDANCE TRACKING
+# 5. ATTENDANCE & EVENT DISPATCHING
 # ==================================================
+attendance_logged_today = set()
+last_attendance_time = {}
+last_unknown_event_time = 0.0
 
-attendance_submitted = set()
-last_attendance_attempt = {}
-
-
-def submit_attendance(child_id):
-    """Submit attendance for a recognized child."""
-
+def submit_attendance(child_id: str, confidence: float):
     if child_id == "UNKNOWN":
         return
 
-    if child_id in attendance_submitted:
-        return
-
     now = time.monotonic()
-    previous_attempt = last_attendance_attempt.get(child_id, 0)
-
-    if now - previous_attempt < RETRY_SECONDS:
+    last_time = last_attendance_time.get(child_id, 0.0)
+    if now - last_time < ATTENDANCE_COOLDOWN_SECONDS:
         return
 
-    last_attendance_attempt[child_id] = now
+    last_attendance_time[child_id] = now
 
     try:
-        response = requests.post(
+        resp = requests.post(
             ATTENDANCE_URL,
             json={
                 "child_id": child_id,
@@ -131,175 +116,158 @@ def submit_attendance(child_id):
             },
             timeout=API_TIMEOUT,
         )
+        if resp.status_code == 200:
+            data = resp.json()
+            attendance_logged_today.add(child_id)
+            print(f"\x1b[32m[ATTENDANCE LOGGED]\x1b[0m {child_id} (conf: {confidence:.2f}) -> {data.get('message')}")
+        else:
+            print(f"[ATTENDANCE API] Response {resp.status_code}: {resp.text}")
+    except Exception as exc:
+        print(f"[ATTENDANCE ERROR] Could not submit attendance: {exc}")
 
-        response.raise_for_status()
-        result = response.json()
-
-        attendance_submitted.add(child_id)
-
-        print(
-            f"[ATTENDANCE] {child_id}: "
-            f"{result.get('message', 'Request successful')}"
-        )
-
-    except requests.RequestException as exc:
-        print(f"[ATTENDANCE ERROR] {child_id}: {exc}")
-
-    except ValueError as exc:
-        print(f"[ATTENDANCE ERROR] Invalid API response: {exc}")
-
-
-# ==================================================
-# 6. UNKNOWN-PERSON EVENT LOGGING
-# ==================================================
-
-last_unknown_event_time = 0
-unknown_detection_count = 0
-
-
-def report_unknown_person(score):
-    """Print an alert and save a rate-limited event to FastAPI."""
-
-    global last_unknown_event_time, unknown_detection_count
-
-    unknown_detection_count += 1
+def report_unknown_person(score: float):
+    global last_unknown_event_time
     now = time.monotonic()
-
-    # Avoid sending an event for every video frame.
     if now - last_unknown_event_time < UNKNOWN_ALERT_COOLDOWN:
         return
 
     last_unknown_event_time = now
+    conf = max(0.5, min(0.95, round(1.0 - max(0.0, score), 2)))
 
-    print(
-        f"[UNKNOWN PERSON DETECTED] "
-        f"Similarity score: {score:.2f} | "
-        f"Detections counted: {unknown_detection_count}"
-    )
-
-    # Heuristic only; this is NOT a calibrated probability.
-    event_confidence = max(0.0, min(1.0, 1.0 - score))
-
+    print(f"\x1b[33m[SECURITY ALERT]\x1b[0m Unrecognized Person Detected! Similarity: {score:.2f}")
     try:
-        response = requests.post(
+        requests.post(
             EVENTS_URL,
             json={
                 "event_type": "unknown_person",
                 "camera_id": CAMERA_ID,
-                "confidence": event_confidence,
+                "confidence": conf,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "review_status": "pending_review",
             },
             timeout=API_TIMEOUT,
         )
-
-        response.raise_for_status()
-        result = response.json()
-
-        print(
-            "[EVENT SAVED] Unknown-person event saved to PostgreSQL. "
-            f"Event ID: {result.get('event_id', 'saved')}"
-        )
-
-    except requests.RequestException as exc:
-        print(f"[EVENT ERROR] Could not save unknown event: {exc}")
-
-    except ValueError as exc:
-        print(f"[EVENT ERROR] Invalid API response: {exc}")
-
+    except Exception as exc:
+        print(f"[EVENT ERROR] Could not log unknown person: {exc}")
 
 # ==================================================
-# 7. OPEN WEBCAM
+# 6. WEBCAM INITIALIZATION & MAIN RECOGNITION LOOP
 # ==================================================
+def main():
+    parser = argparse.ArgumentParser(description="Saraathi Face Detection & Child Attendance")
+    parser.add_argument("--source", default=None, help="Camera index or video file")
+    args = parser.parse_args()
 
-camera = cv2.VideoCapture(0)
+    camera = None
+    sources_to_try = [int(args.source)] if args.source is not None else [0, 1]
 
-if not camera.isOpened():
-    raise RuntimeError("Could not open webcam. Check camera access.")
+    for src in sources_to_try:
+        cap = cv2.VideoCapture(src, cv2.CAP_DSHOW)
+        if not cap.isOpened():
+            cap = cv2.VideoCapture(src)
+        if cap.isOpened():
+            ret, test_f = cap.read()
+            if ret and test_f is not None:
+                camera = cap
+                print(f"\x1b[32m[CAMERA OK]\x1b[0m Connected to video source {src}")
+                break
+            cap.release()
 
-print("Saraathi face recognition started.")
-print("Automatic attendance enabled.")
-print("Unknown-person event logging enabled.")
-print("Press Q to exit.")
+    if camera is None or not camera.isOpened():
+        print("\x1b[31m[ERROR]\x1b[0m Could not connect to any camera.")
+        sys.exit(1)
 
-# ==================================================
-# 8. MAIN RECOGNITION LOOP
-# ==================================================
+    print("\n=======================================================")
+    print("  SARAATHI FACE DETECTION & CHILD ATTENDANCE ENGINE")
+    print("=======================================================")
+    print(" • Automatic YuNet Face Detection")
+    print(" • Deep SFace Embedding Comparison (Cosine >= 0.363)")
+    print(" • Instant Check-in to PostgreSQL (/attendance)")
+    print(" • Press 'q' to stop.")
+    print("=======================================================\n")
 
-try:
-    while True:
-        ok, frame = camera.read()
+    try:
+        while True:
+            ok, frame = camera.read()
+            if not ok or frame is None:
+                break
 
-        if not ok:
-            print("[WARNING] Could not read webcam frame.")
-            break
+            h, w = frame.shape[:2]
+            detector.setInputSize((w, h))
+            _, faces = detector.detect(frame)
 
-        h, w = frame.shape[:2]
-        detector.setInputSize((w, h))
-        _, faces = detector.detect(frame)
+            face_count = 0
+            if faces is not None:
+                face_count = len(faces)
+                for face in faces:
+                    aligned = recognizer.alignCrop(frame, face)
+                    feature = recognizer.feature(aligned)
 
-        if faces is not None:
-            for face in faces:
-                aligned = recognizer.alignCrop(frame, face)
-                feature = recognizer.feature(aligned)
+                    best_id = "UNKNOWN"
+                    best_score = -1.0
 
-                best_id = "UNKNOWN"
-                best_score = -1.0
+                    # Compare against all enrolled children
+                    for child_id, ref_features in known_faces.items():
+                        for ref in ref_features:
+                            score = recognizer.match(
+                                feature, ref, cv2.FaceRecognizerSF_FR_COSINE
+                            )
+                            if score > best_score:
+                                best_score = score
+                                best_id = child_id
 
-                # Compare the detected face with registered features.
-                for child_id, references in known_faces.items():
-                    for reference in references:
-                        score = recognizer.match(
-                            feature,
-                            reference,
-                            cv2.FaceRecognizerSF_FR_COSINE,
-                        )
+                    # Decide identity
+                    is_recognized = (best_score >= SIMILARITY_THRESHOLD and best_id != "UNKNOWN")
+                    x, y, bw, bh = map(int, face[:4])
+                    x = max(0, x)
+                    y = max(0, y)
+                    bw = min(bw, w - x)
+                    bh = min(bh, h - y)
 
-                        if score > best_score:
-                            best_score = score
-                            best_id = child_id
+                    if is_recognized:
+                        color = (0, 255, 0)
+                        label = f"{best_id} [PRESENT]"
+                        submit_attendance(best_id, best_score)
+                    else:
+                        color = (0, 140, 255)
+                        label = "UNKNOWN"
+                        report_unknown_person(best_score)
 
-                # Classify and process the face.
-                if best_score < SIMILARITY_THRESHOLD:
-                    label = "UNKNOWN"
-                    report_unknown_person(best_score)
-                else:
-                    label = best_id
-                    submit_attendance(label)
+                    # Bounding Box
+                    cv2.rectangle(frame, (x, y), (x + bw, y + bh), color, 2)
+                    # Label Banner
+                    cv2.rectangle(frame, (x, max(0, y - 26)), (x + len(label) * 11, y), color, -1)
+                    cv2.putText(
+                        frame,
+                        label,
+                        (x + 4, max(18, y - 6)),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.52,
+                        (0, 0, 0),
+                        2,
+                        cv2.LINE_AA,
+                    )
 
-                # Display the recognition result.
-                x, y, bw, bh = map(int, face[:4])
+            # HUD Telemetry
+            cv2.putText(
+                frame,
+                f"Faces: {face_count} | Attended: {len(attendance_logged_today)}",
+                (14, 28),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.7,
+                (0, 255, 255),
+                2,
+                cv2.LINE_AA,
+            )
 
-                color = (
-                    (0, 0, 255)
-                    if label == "UNKNOWN"
-                    else (0, 255, 0)
-                )
+            cv2.imshow("Saraathi - Face Detection Attendance", frame)
+            if cv2.waitKey(1) & 0xFF == ord("q"):
+                break
 
-                cv2.rectangle(
-                    frame,
-                    (x, y),
-                    (x + bw, y + bh),
-                    color,
-                    2,
-                )
+    finally:
+        camera.release()
+        cv2.destroyAllWindows()
+        print("Saraathi face detection stopped.")
 
-                cv2.putText(
-                    frame,
-                    f"{label} ({best_score:.2f})",
-                    (x, max(25, y - 10)),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.65,
-                    color,
-                    2,
-                )
-
-        cv2.imshow("Saraathi - Face Recognition", frame)
-
-        if cv2.waitKey(1) & 0xFF == ord("q"):
-            break
-
-finally:
-    camera.release()
-    cv2.destroyAllWindows()
-    print("Saraathi face recognition stopped.")
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,14 @@
+#test video with violence
+
+cd c:\Saraathi-Child-Safety-AI
+python AIengine/violence_detection.py --source datasets/RWF-2000/val/Val_Fight/0Ow4cotKOuw_0.avi 
+
+
+#test video with non-violence
+cd c:\Saraathi-Child-Safety-AI
+python AIengine/violence_detection.py --source datasets/RWF-2000/val/Val_NonFight/10uSOcwS_0.avi
+
+
+# to launch website 
+cd c:\Saraathi-Child-Safety-AI\frontend
+npm run dev

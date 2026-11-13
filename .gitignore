@@ -13,3 +13,13 @@ build/
 *.log
 
 yolo26n.pt
+
+# Datasets and debug frames
+datasets/
+AIengine/violence_error_frames/
+violence_error_frames/
+
+# Large files exceeding GitHub 100MB push limit
+AIengine/violence_model_best.pth
+*.7z.*
+

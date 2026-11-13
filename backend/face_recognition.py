@@ -1,25 +1,21 @@
-
 import cv2
 from pathlib import Path
 
 # Model paths
 MODEL_DIR = Path(__file__).parent / "models"
-
 YUNET_MODEL = MODEL_DIR / "face_detection_yunet_2023mar.onnx"
 SFACE_MODEL = MODEL_DIR / "face_recognition_sface_2021dec.onnx"
 
 # Check model files
 if not YUNET_MODEL.exists() or not SFACE_MODEL.exists():
-    raise FileNotFoundError(
-        "Face models missing. Check backend/models/"
-    )
+    raise FileNotFoundError("Face models missing. Check backend/models/")
 
 # Initialize AI models
 detector = cv2.FaceDetectorYN.create(
     str(YUNET_MODEL),
     "",
     (320, 320),
-    0.85,
+    0.60,
     0.3,
     5000,
 )
@@ -29,10 +25,21 @@ recognizer = cv2.FaceRecognizerSF.create(
     "",
 )
 
-# Open webcam
-camera = cv2.VideoCapture(0)
+# Open webcam (auto-detect index 0 or 1)
+camera = None
+for idx in [0, 1]:
+    cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
+    if not cap.isOpened():
+        cap = cv2.VideoCapture(idx)
+    if cap.isOpened():
+        ret, test_f = cap.read()
+        if ret and test_f is not None:
+            camera = cap
+            print(f"Connected to webcam {idx}")
+            break
+        cap.release()
 
-if not camera.isOpened():
+if camera is None or not camera.isOpened():
     raise RuntimeError("Could not open webcam.")
 
 print("Saraathi face detection started.")
@@ -104,4 +111,4 @@ try:
 finally:
     camera.release()
     cv2.destroyAllWindows()
-    print("Face detection stopped.")
+    print("Saraathi face detection stopped.")

@@ -1,49 +1,253 @@
-
-import { useEffect, useState } from "react";
+import { useEffect, useState, useMemo } from "react";
+import LoginPage from "./LoginPage";
+import { Icon } from "./components/Icons";
+import { soundManager } from "./components/AudioAlerts";
+import AnalyticsCharts from "./components/AnalyticsCharts";
+import LiveCameraPanel from "./components/LiveCameraPanel";
+import AttendanceView from "./components/AttendanceView";
+import NotificationAuditView from "./components/NotificationAuditView";
+import SystemDiagnosticsView from "./components/SystemDiagnosticsView";
 import "./App.css";
 
 const API_URL = "http://127.0.0.1:8000";
 const STREAM_URL = "http://127.0.0.1:8001";
-const CAMERA_ID = "camera_01";
 
 function App() {
+  const [userContact, setUserContact] = useState(() => localStorage.getItem("saraathi_user") || "");
+  const [isLoggedIn, setIsLoggedIn] = useState(() => !!localStorage.getItem("saraathi_user"));
+  const [activeTab, setActiveTab] = useState("overview"); // overview, analytics, attendance, notifications, diagnostics
+  const [theme, setTheme] = useState(() => localStorage.getItem("saraathi_theme") || "dark");
+  const [isMuted, setIsMuted] = useState(() => soundManager.isMuted());
+
   const [events, setEvents] = useState([]);
   const [status, setStatus] = useState("Connecting...");
   const [streamStatus, setStreamStatus] = useState("Checking...");
   const [streamReady, setStreamReady] = useState(false);
   const [error, setError] = useState("");
   const [lastUpdated, setLastUpdated] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [dispatchAlertMsg, setDispatchAlertMsg] = useState("");
+  const [currentLocationStr, setCurrentLocationStr] = useState("Detecting GPS...");
+
+  // Grid Controls & Filters
+  const [searchTerm, setSearchTerm] = useState("");
+  const [typeFilter, setTypeFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [minConfidence, setMinConfidence] = useState(0);
+  const [viewMode, setViewMode] = useState("table"); // 'table' or 'cards'
+  const [selectedPhotoUrl, setSelectedPhotoUrl] = useState(null);
+
+  // Apply Theme to document root
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("saraathi_theme", theme);
+  }, [theme]);
+
+  function toggleTheme() {
+    setTheme((prev) => (prev === "dark" ? "light" : "dark"));
+  }
+
+  function toggleSound() {
+    const nextMuted = !isMuted;
+    setIsMuted(nextMuted);
+    soundManager.setMuted(nextMuted);
+    if (!nextMuted) soundManager.playSonar();
+  }
+
+  // Sync active user session to backend
+  useEffect(() => {
+    if (userContact) {
+      fetch(`${API_URL}/auth/session`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: userContact }),
+      }).catch(() => {});
+    }
+  }, [userContact]);
+
+  // Detect and synchronize real device GPS location from browser
+  useEffect(() => {
+    if ("geolocation" in navigator) {
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          const { latitude, longitude } = pos.coords;
+          try {
+            const r = await fetch(`${API_URL}/camera/location`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ latitude, longitude }),
+            });
+            const d = await r.json();
+            if (d.geo?.location_str) {
+              setCurrentLocationStr(d.geo.location_str);
+            }
+          } catch (e) {
+            console.warn("Could not post live GPS to backend:", e);
+          }
+        },
+        (err) => {
+          console.warn("Browser GPS prompt declined:", err.message);
+          fetch(`${API_URL}/camera/location`)
+            .then((r) => r.json())
+            .then((d) => {
+              if (d.geo?.location_str) setCurrentLocationStr(d.geo.location_str);
+            })
+            .catch(() => {});
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+      );
+    } else {
+      fetch(`${API_URL}/camera/location`)
+        .then((r) => r.json())
+        .then((d) => {
+          if (d.geo?.location_str) setCurrentLocationStr(d.geo.location_str);
+        })
+        .catch(() => {});
+    }
+  }, [isLoggedIn]);
+
+  function onLoginSuccess(email) {
+    const cleanEmail = email.trim().toLowerCase();
+    setUserContact(cleanEmail);
+    setIsLoggedIn(true);
+    setEvents([]);
+    fetch(`${API_URL}/auth/session`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: cleanEmail }),
+    }).catch(() => {});
+    setTimeout(fetchEvents, 300);
+    soundManager.playResolve();
+  }
+
+  async function handleManualReset() {
+    if (!confirm("Are you sure you want to reset all detection data and start a clean database session?")) return;
+    try {
+      await fetch(`${API_URL}/events/reset`, { method: "POST" });
+      setEvents([]);
+      setDispatchAlertMsg("Database reset successfully. Starting clean session.");
+      setTimeout(() => setDispatchAlertMsg(""), 5000);
+      soundManager.playResolve();
+    } catch (err) {
+      alert(`Could not reset database: ${err.message}`);
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await fetch(`${API_URL}/auth/logout`, { method: "POST" });
+    } catch {}
+    localStorage.removeItem("saraathi_user");
+    setUserContact("");
+    setIsLoggedIn(false);
+    setEvents([]);
+  }
+
+  async function markAsReviewed(eventId, eventType) {
+    if (!userContact) {
+      alert("Please log in with your email first.");
+      return;
+    }
+
+    try {
+      const response = await fetch(`${API_URL}/events/${eventId}/review?recipient=${encodeURIComponent(userContact)}`, {
+        method: "PATCH",
+      });
+      if (!response.ok) throw new Error(`Failed to update status: ${response.status}`);
+
+      setEvents((prev) =>
+        prev.map((e) => (e.id === eventId ? { ...e, review_status: "reviewed" } : e))
+      );
+
+      soundManager.playResolve();
+      setDispatchAlertMsg(`Resolution confirmation for ${eventType.replace(/_/g, " ")} dispatched to ${userContact}`);
+      setTimeout(() => setDispatchAlertMsg(""), 6000);
+    } catch (err) {
+      alert(`Could not review event: ${err.message}`);
+    }
+  }
+
+  // Batch action: Resolve all pending events
+  async function resolveAllPending() {
+    const pending = events.filter((e) => e.review_status === "pending_review");
+    if (pending.length === 0) return;
+    if (!confirm(`Resolve all ${pending.length} pending events?`)) return;
+
+    for (const e of pending) {
+      try {
+        await fetch(`${API_URL}/events/${e.id}/review?recipient=${encodeURIComponent(userContact)}`, {
+          method: "PATCH",
+        });
+      } catch {}
+    }
+    soundManager.playResolve();
+    fetchEvents();
+  }
+
+  // Export Events to CSV
+  function exportToCSV() {
+    if (events.length === 0) {
+      alert("No detections available to export.");
+      return;
+    }
+    const headers = ["ID", "Event Type", "Camera", "Confidence", "Timestamp", "Review Status"];
+    const rows = filteredEvents.map((e) => [
+      e.id,
+      e.event_type,
+      e.camera_id,
+      (Number(e.confidence || 0) * 100).toFixed(1) + "%",
+      e.event_timestamp || "",
+      e.review_status || "",
+    ]);
+
+    const csvContent =
+      "data:text/csv;charset=utf-8," +
+      [headers.join(","), ...rows.map((r) => r.map((f) => `"${f}"`).join(","))].join("\n");
+
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement("a");
+    link.setAttribute("href", encodedUri);
+    link.setAttribute("download", `saraathi_incident_report_${Date.now()}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }
 
   async function fetchEvents() {
+    setRefreshing(true);
     try {
-      const response = await fetch(`${API_URL}/events?limit=100`);
-
-      if (!response.ok) {
-        throw new Error(`API returned ${response.status}`);
-      }
+      const userParam = userContact ? `&user=${encodeURIComponent(userContact)}` : "";
+      const response = await fetch(`${API_URL}/events?limit=100${userParam}`);
+      if (!response.ok) throw new Error(`API returned ${response.status}`);
 
       const data = await response.json();
-      setEvents(data.events || []);
+      const newEvents = data.events || [];
+      setEvents(newEvents);
       setStatus("Connected");
       setError("");
       setLastUpdated(new Date());
+
+      // Emergency audio trigger if unreviewed violence or fire is active
+      const hasCriticalAlert = newEvents.some(
+        (e) => e.review_status === "pending_review" && (e.event_type === "violence_detected" || e.event_type === "fire_detected")
+      );
+      if (hasCriticalAlert) {
+        soundManager.playEmergency();
+      }
     } catch (err) {
       setStatus("Disconnected");
       setError(err.message);
+    } finally {
+      setRefreshing(false);
     }
   }
 
   async function checkStream() {
     try {
       const response = await fetch(`${STREAM_URL}/stream_health`);
-
-      if (!response.ok) {
-        throw new Error("Stream server unavailable");
-      }
-
+      if (!response.ok) throw new Error("Stream server unavailable");
       const data = await response.json();
       const ready = data.stream_ready === true;
-
       setStreamReady(ready);
       setStreamStatus(ready ? "Online" : "Waiting for camera");
     } catch {
@@ -58,204 +262,623 @@ function App() {
 
     const eventTimer = setInterval(fetchEvents, 5000);
     const streamTimer = setInterval(checkStream, 3000);
+    const autoEscalateTimer = setInterval(() => {
+      fetch(`${API_URL}/events/check-auto-escalate`, { method: "POST" }).catch(() => {});
+    }, 30000);
 
     return () => {
       clearInterval(eventTimer);
       clearInterval(streamTimer);
+      clearInterval(autoEscalateTimer);
     };
   }, []);
 
+  // Filtered & Searched Events Memo
+  const filteredEvents = useMemo(() => {
+    return events.filter((e) => {
+      // Type Filter
+      if (typeFilter !== "all" && e.event_type !== typeFilter) return false;
+
+      // Status Filter
+      if (statusFilter === "pending" && e.review_status !== "pending_review") return false;
+      if (statusFilter === "resolved" && e.review_status === "pending_review") return false;
+      if (statusFilter === "auto" && !e.review_status.startsWith("auto")) return false;
+
+      // Confidence Filter
+      if (Number(e.confidence || 0) * 100 < minConfidence) return false;
+
+      // Search Filter
+      if (searchTerm.trim()) {
+        const term = searchTerm.toLowerCase();
+        const matchId = String(e.id).includes(term);
+        const matchType = (e.event_type || "").toLowerCase().includes(term);
+        const matchCam = (e.camera_id || "").toLowerCase().includes(term);
+        const matchStatus = (e.review_status || "").toLowerCase().includes(term);
+        if (!matchId && !matchType && !matchCam && !matchStatus) return false;
+      }
+
+      return true;
+    });
+  }, [events, typeFilter, statusFilter, minConfidence, searchTerm]);
+
+  // Metrics
   const averageConfidence = events.length
-    ? (
-        (events.reduce(
-          (sum, event) => sum + Number(event.confidence || 0),
-          0
-        ) / events.length) *
-        100
-      ).toFixed(1)
+    ? ((events.reduce((sum, e) => sum + Number(e.confidence || 0), 0) / events.length) * 100).toFixed(1)
     : "0.0";
 
-  const pendingCount = events.filter(
-    (event) => event.review_status === "pending_review"
-  ).length;
+  const pendingCount = events.filter((e) => e.review_status === "pending_review").length;
+  const fireCount = events.filter((e) => e.event_type === "fire_detected").length;
+  const smokeCount = events.filter((e) => e.event_type === "smoke_detected").length;
+  const violenceCount = events.filter((e) => e.event_type === "violence_detected").length;
+  const unknownCount = events.filter((e) => e.event_type === "unknown_person").length;
+  const criticalPending = events.filter(
+    (e) => e.review_status === "pending_review" && (
+      e.event_type === "violence_detected" ||
+      e.event_type === "fire_detected" ||
+      e.event_type === "unknown_person"
+    )
+  );
 
-  const fireCount = events.filter(
-    (event) => event.event_type === "fire_detected"
-  ).length;
-
-  const smokeCount = events.filter(
-    (event) => event.event_type === "smoke_detected"
-  ).length;
-
-  const unknownCount = events.filter(
-    (event) => event.event_type === "unknown_person"
-  ).length;
+  if (!isLoggedIn) {
+    return <LoginPage onLoginSuccess={onLoginSuccess} />;
+  }
 
   return (
-    <main className="dashboard">
-      <header className="topbar">
-        <div>
-          <p className="eyebrow">AI SAFETY MONITORING</p>
-          <h1>Saraathi</h1>
-          <p className="subtitle">
-            Child Safety Detection Dashboard
-          </p>
+    <div className={`sentinel-app-shell theme-${theme}`}>
+      {/* TACTICAL HEADER */}
+      <header className="sentinel-header">
+        <div className="header-brand-block">
+          <div className="brand-shield-wrapper">
+            <Icon name="shieldCheck" size={28} color="#00f2fe" />
+            <span className="brand-radar-ping" />
+          </div>
+          <div>
+            <div className="brand-super-tag">
+              <span>SENTINEL AI</span> • AUTONOMOUS CHILD SAFETY
+            </div>
+            <h1 className="brand-title">Saarthi Command Center</h1>
+          </div>
         </div>
 
-        <div className="connection">
-          <span
-            className={`status-dot ${
-              status === "Connected" ? "online" : "offline"
-            }`}
-          />
-          API: {status}
+        {/* NAVIGATION TABS */}
+        <nav className="header-nav-tabs">
+          <button
+            className={`nav-tab ${activeTab === "overview" ? "active-nav-tab" : ""}`}
+            onClick={() => setActiveTab("overview")}
+          >
+            <Icon name="video" size={16} /> Mission Control
+          </button>
+          <button
+            className={`nav-tab ${activeTab === "analytics" ? "active-nav-tab" : ""}`}
+            onClick={() => setActiveTab("analytics")}
+          >
+            <Icon name="barChart" size={16} /> Analytics & Trends
+          </button>
+          <button
+            className={`nav-tab ${activeTab === "attendance" ? "active-nav-tab" : ""}`}
+            onClick={() => setActiveTab("attendance")}
+          >
+            <Icon name="users" size={16} /> Child Attendance
+          </button>
+          <button
+            className={`nav-tab ${activeTab === "notifications" ? "active-nav-tab" : ""}`}
+            onClick={() => setActiveTab("notifications")}
+          >
+            <Icon name="bell" size={16} /> Dispatch Audit
+          </button>
+          <button
+            className={`nav-tab ${activeTab === "diagnostics" ? "active-nav-tab" : ""}`}
+            onClick={() => setActiveTab("diagnostics")}
+          >
+            <Icon name="cpu" size={16} /> Diagnostics
+          </button>
+        </nav>
+
+        {/* RIGHT SYSTEM CONTROLS */}
+        <div className="header-right-controls">
+          {/* Audio Alert Toggle */}
+          <button
+            className={`icon-ctrl-btn ${isMuted ? "muted-btn" : ""}`}
+            onClick={toggleSound}
+            title={isMuted ? "Unmute Audio Radar & Alarms" : "Mute Sound Effects"}
+          >
+            <Icon name={isMuted ? "volumeX" : "volume2"} size={17} />
+          </button>
+
+          {/* Theme Toggle */}
+          <button
+            className="icon-ctrl-btn"
+            onClick={toggleTheme}
+            title={theme === "dark" ? "Switch to Light Theme" : "Switch to Tactical Dark Theme"}
+          >
+            <Icon name={theme === "dark" ? "sun" : "moon"} size={17} />
+          </button>
+
+          {/* API Health Pill */}
+          <div className="api-status-badge">
+            <span className={`status-led ${status === "Connected" ? "led-green" : "led-red"}`} />
+            <span>API: {status}</span>
+          </div>
+
+          {/* User Account Pill */}
+          <div className="operator-profile-pill">
+            <div className="operator-avatar">
+              <Icon name="user" size={14} />
+            </div>
+            <span className="operator-name">{userContact}</span>
+            <button className="pill-action-btn" onClick={handleManualReset} title="Clear history and reset session">
+              <Icon name="trash" size={13} />
+            </button>
+            <button className="pill-action-btn logout-pill-btn" onClick={handleLogout} title="Sign Out">
+              <Icon name="logout" size={13} />
+            </button>
+          </div>
         </div>
       </header>
 
+      {/* ERROR BANNER IF OFFLINE */}
       {error && (
-        <div className="error-banner">
-          Cannot load events: {error}. Check FastAPI and CORS.
+        <div className="sentinel-toast-banner" style={{ background: "rgba(239, 68, 68, 0.15)", borderColor: "var(--accent-red)", color: "var(--accent-red)" }}>
+          <Icon name="alertCircle" size={18} />
+          <span>Connection Warning: {error}. Check FastAPI backend on port 8000.</span>
         </div>
       )}
 
-      <section className="stats">
-        <article className="stat-card">
-          <p>Total detections</p>
-          <h2>{events.length}</h2>
-          <span>Latest 100 events retrieved</span>
-        </article>
-
-        <article className="stat-card">
-          <p>Average confidence</p>
-          <h2>{averageConfidence}%</h2>
-          <span>Across retrieved detections</span>
-        </article>
-
-        <article className="stat-card">
-          <p>Pending review</p>
-          <h2>{pendingCount}</h2>
-          <span>Events awaiting review</span>
-        </article>
-
-        <article className="stat-card">
-          <p>Fire / Smoke</p>
-          <h2>{fireCount} / {smokeCount}</h2>
-          <span>Recorded fire and smoke events</span>
-        </article>
-
-        <article className="stat-card">
-          <p>Unknown-person events</p>
-          <h2>{unknownCount}</h2>
-          <span>Recorded events, not live detection status</span>
-        </article>
-      </section>
-
-      <section className="camera-panel">
-        <div className="panel-heading">
-          <div>
-            <h2>Live Camera</h2>
-            <p>Camera ID: {CAMERA_ID}</p>
-          </div>
-
-          <span className={`review-status ${
-            streamReady ? "online-label" : ""
-          }`}>
-            {streamStatus}
-          </span>
+      {/* DISPATCH TOAST NOTIFICATION */}
+      {dispatchAlertMsg && (
+        <div className="sentinel-toast-banner">
+          <Icon name="checkCircle" size={18} />
+          <span>{dispatchAlertMsg}</span>
         </div>
+      )}
 
-        <div className="camera-frame">
-          {streamReady ? (
-            <img
-              className="live-video"
-              src={`${STREAM_URL}/video_feed`}
-              alt="Saraathi live camera with AI detection overlays"
+      {/* CRITICAL SAFETY ALERT BANNER */}
+      {criticalPending.length > 0 && (
+        <div className="critical-hazard-alarm-banner">
+          <div className="alarm-siren-icon">
+            <Icon name="alertTriangle" size={26} color="#ffffff" />
+          </div>
+          <div className="alarm-content">
+            <strong>CRITICAL SAFETY EMERGENCY PENDING REVIEW ({criticalPending.length} Incident{criticalPending.length > 1 ? "s" : ""})</strong>
+            <p>Immediate child safety intervention required. Multi-channel dispatches (SMS/Email) deployed.</p>
+          </div>
+          <button className="alarm-resolve-btn" onClick={resolveAllPending}>
+            <Icon name="shieldCheck" size={16} /> Acknowledge & Resolve All
+          </button>
+        </div>
+      )}
+
+      {/* MAIN CONTENT VIEW CONTROLLER */}
+      <main className="sentinel-main-viewport">
+        {/* TAB 1: MISSION CONTROL OVERVIEW */}
+        {activeTab === "overview" && (
+          <div className="overview-tab-content">
+            {/* KPI METRIC CARDS ROW */}
+            <section className="kpi-metrics-grid">
+              <div className="kpi-card">
+                <div className="kpi-icon-wrap icon-cyan">
+                  <Icon name="activity" size={20} />
+                </div>
+                <div className="kpi-data">
+                  <span className="kpi-label">Total Detections</span>
+                  <div className="kpi-value">{events.length}</div>
+                  <span className="kpi-sub">Continuous neural audit</span>
+                </div>
+              </div>
+
+              <div className="kpi-card">
+                <div className="kpi-icon-wrap icon-blue">
+                  <Icon name="zap" size={20} />
+                </div>
+                <div className="kpi-data">
+                  <span className="kpi-label">Avg AI Confidence</span>
+                  <div className="kpi-value">{averageConfidence}%</div>
+                  <span className="kpi-sub">High certainty across models</span>
+                </div>
+              </div>
+
+              <div className="kpi-card">
+                <div className="kpi-icon-wrap icon-amber">
+                  <Icon name="clock" size={20} />
+                </div>
+                <div className="kpi-data">
+                  <span className="kpi-label">Pending Verification</span>
+                  <div className="kpi-value" style={{ color: pendingCount > 0 ? "#f59e0b" : "inherit" }}>
+                    {pendingCount}
+                  </div>
+                  <span className="kpi-sub">15m auto-escalation window</span>
+                </div>
+              </div>
+
+              <div className="kpi-card">
+                <div className="kpi-icon-wrap icon-orange">
+                  <Icon name="flame" size={20} />
+                </div>
+                <div className="kpi-data">
+                  <span className="kpi-label">Fire / Smoke Threats</span>
+                  <div className="kpi-value">{fireCount} / {smokeCount}</div>
+                  <span className="kpi-sub">Optical hazard alarms</span>
+                </div>
+              </div>
+
+              <div className="kpi-card">
+                <div className="kpi-icon-wrap icon-red">
+                  <Icon name="violence" size={20} />
+                </div>
+                <div className="kpi-data">
+                  <span className="kpi-label">Violence / Abuse</span>
+                  <div className="kpi-value" style={{ color: violenceCount > 0 ? "#ef4444" : "inherit" }}>
+                    {violenceCount}
+                  </div>
+                  <span className="kpi-sub">ConvNeXt physical threat filter</span>
+                </div>
+              </div>
+            </section>
+
+            {/* LIVE CAMERA PANEL WITH TELEMETRY DETAILS */}
+            <LiveCameraPanel
+              streamReady={streamReady}
+              streamStatus={streamStatus}
+              checkStream={checkStream}
+              currentLocationStr={currentLocationStr}
+              STREAM_URL={STREAM_URL}
+              events={events}
+              userContact={userContact}
+              onReviewEvent={markAsReviewed}
             />
-          ) : (
-            <div className="camera-placeholder">
-              <div className="camera-icon">◉</div>
-              <h3>Camera stream unavailable</h3>
-              <p>
-                Start the fire/smoke detection engine and make sure
-                the webcam is open.
-              </p>
-              <button onClick={checkStream}>
-                Check camera again
-              </button>
-            </div>
-          )}
-        </div>
 
-        <p className="camera-note">
-          Stream status indicates frame availability. It does not
-          confirm that every AI detection is accurate.
-        </p>
-      </section>
+            {/* PRO-GRADE DETECTION HISTORY */}
+            <section className="detection-log-section">
+              <div className="detection-log-header">
+                <div>
+                  <h2>Real-Time Incident Stream</h2>
+                  <p>
+                    Live detection audit · Refreshes every 5s
+                    {lastUpdated ? ` · Synced ${lastUpdated.toLocaleTimeString()}` : ""}
+                  </p>
+                </div>
 
-      <section className="events-panel">
-        <div className="panel-heading">
-          <div>
-            <h2>Detection History</h2>
-            <p>
-              Automatically refreshes every 5 seconds
-              {lastUpdated
-                ? ` · Updated ${lastUpdated.toLocaleTimeString()}`
-                : ""}
-            </p>
-          </div>
+                <div className="detection-header-actions">
+                  <button className="secondary-btn" onClick={exportToCSV} title="Export filtered records to CSV">
+                    <Icon name="download" size={14} /> Export CSV
+                  </button>
 
-          <button onClick={fetchEvents}>Refresh Events</button>
-        </div>
+                  {pendingCount > 0 && (
+                    <button className="primary-btn" onClick={resolveAllPending} title="Batch resolve all pending events">
+                      <Icon name="shieldCheck" size={14} /> Resolve All ({pendingCount})
+                    </button>
+                  )}
 
-        {events.length === 0 ? (
-          <p className="empty">
-            {error ? "Unable to load events." : "No detection events found."}
-          </p>
-        ) : (
-          <div className="table-wrapper">
-            <table>
-              <thead>
-                <tr>
-                  <th>ID</th>
-                  <th>Event</th>
-                  <th>Camera</th>
-                  <th>Confidence</th>
-                  <th>Timestamp</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
+                  <button className="secondary-btn" onClick={fetchEvents} disabled={refreshing}>
+                    <Icon name="refreshCw" size={14} className={refreshing ? "spin" : ""} />
+                    {refreshing ? "Syncing..." : "Refresh"}
+                  </button>
+                </div>
+              </div>
 
-              <tbody>
-                {events.map((event) => (
-                  <tr key={event.id}>
-                    <td>{event.id}</td>
-                    <td>{event.event_type}</td>
-                    <td>{event.camera_id}</td>
-                    <td>
-                      {(Number(event.confidence || 0) * 100).toFixed(1)}%
-                    </td>
-                    <td>
-                      {event.event_timestamp
-                        ? new Date(event.event_timestamp).toLocaleString()
-                        : "Unavailable"}
-                    </td>
-                    <td>
-                      <span className="review-status">
-                        {event.review_status}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+              {/* SEARCH & FILTERS BAR */}
+              <div className="incident-filter-bar">
+                <div className="search-box">
+                  <Icon name="search" size={15} className="search-icon" />
+                  <input
+                    type="text"
+                    placeholder="Search detections (ID, event, camera)..."
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                  />
+                </div>
+
+                {/* Event Type Filter Chips */}
+                <div className="filter-chip-group">
+                  <button
+                    className={`filter-chip ${typeFilter === "all" ? "active-chip" : ""}`}
+                    onClick={() => setTypeFilter("all")}
+                  >
+                    All Types
+                  </button>
+                  <button
+                    className={`filter-chip ${typeFilter === "violence_detected" ? "active-chip" : ""}`}
+                    onClick={() => setTypeFilter("violence_detected")}
+                  >
+                    Violence ({violenceCount})
+                  </button>
+                  <button
+                    className={`filter-chip ${typeFilter === "fire_detected" ? "active-chip" : ""}`}
+                    onClick={() => setTypeFilter("fire_detected")}
+                  >
+                    Fire ({fireCount})
+                  </button>
+                  <button
+                    className={`filter-chip ${typeFilter === "smoke_detected" ? "active-chip" : ""}`}
+                    onClick={() => setTypeFilter("smoke_detected")}
+                  >
+                    Smoke ({smokeCount})
+                  </button>
+                  <button
+                    className={`filter-chip ${typeFilter === "unknown_person" ? "active-chip" : ""}`}
+                    onClick={() => setTypeFilter("unknown_person")}
+                  >
+                    Unknown Person ({unknownCount})
+                  </button>
+                </div>
+
+                {/* Status Chips */}
+                <div className="filter-chip-group">
+                  <button
+                    className={`filter-chip ${statusFilter === "all" ? "active-chip" : ""}`}
+                    onClick={() => setStatusFilter("all")}
+                  >
+                    All Status
+                  </button>
+                  <button
+                    className={`filter-chip ${statusFilter === "pending" ? "active-chip" : ""}`}
+                    onClick={() => setStatusFilter("pending")}
+                  >
+                    Pending ({pendingCount})
+                  </button>
+                  <button
+                    className={`filter-chip ${statusFilter === "resolved" ? "active-chip" : ""}`}
+                    onClick={() => setStatusFilter("resolved")}
+                  >
+                    Resolved
+                  </button>
+                </div>
+
+                {/* Confidence Slider */}
+                <div className="confidence-slider-wrap">
+                  <label>Min Conf: {minConfidence}%</label>
+                  <input
+                    type="range"
+                    min="0"
+                    max="90"
+                    step="5"
+                    value={minConfidence}
+                    onChange={(e) => setMinConfidence(Number(e.target.value))}
+                  />
+                </div>
+
+                {/* View Switcher */}
+                <div className="view-mode-toggle">
+                  <button
+                    className={`view-btn ${viewMode === "table" ? "active-view" : ""}`}
+                    onClick={() => setViewMode("table")}
+                    title="Table View"
+                  >
+                    <Icon name="grid" size={15} /> Table
+                  </button>
+                  <button
+                    className={`view-btn ${viewMode === "cards" ? "active-view" : ""}`}
+                    onClick={() => setViewMode("cards")}
+                    title="Cards View"
+                  >
+                    <Icon name="activity" size={15} /> Cards
+                  </button>
+                </div>
+              </div>
+
+              {/* DETECTION LIST (TABLE OR CARDS) */}
+              {filteredEvents.length === 0 ? (
+                <div className="empty-state-card">
+                  <Icon name="shieldCheck" size={48} className="empty-icon" />
+                  <h4>No Incidents Match Filters</h4>
+                  <p>All active safety checks clear or no events match your current filter query.</p>
+                </div>
+              ) : viewMode === "table" ? (
+                <div className="table-wrapper">
+                  <table className="custom-table">
+                    <thead>
+                      <tr>
+                        <th>ID</th>
+                        <th>Safety Event</th>
+                        <th>Confidence</th>
+                        <th>Camera Source</th>
+                        <th>Detection Timestamp</th>
+                        <th>Review Status</th>
+                        <th>Operator Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredEvents.map((event) => {
+                        const isPending = event.review_status === "pending_review";
+                        const isAuto = event.review_status?.startsWith("auto");
+                        return (
+                          <tr key={event.id} className={isPending ? "row-pending" : ""}>
+                            <td><code>#{event.id}</code></td>
+                            <td>
+                              <div className="event-type-badge-cell">
+                                <span className={`event-icon-dot dot-${event.event_type}`} />
+                                <strong>{event.event_type.replace(/_/g, " ").toUpperCase()}</strong>
+                                {event.image_url && (
+                                  <button
+                                    className="photo-badge-btn"
+                                    onClick={() => setSelectedPhotoUrl(event.image_url.startsWith("http") ? event.image_url : `${API_URL}${event.image_url}`)}
+                                    title="View captured picture of unknown person"
+                                  >
+                                    <Icon name="camera" size={12} /> View Photo
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                            <td>
+                              <div className="conf-bar-cell">
+                                <div className="conf-progress-track">
+                                  <div
+                                    className="conf-progress-fill"
+                                    style={{
+                                      width: `${(Number(event.confidence || 0) * 100).toFixed(0)}%`,
+                                      backgroundColor:
+                                        event.confidence >= 0.8
+                                          ? "#10b981"
+                                          : event.confidence >= 0.65
+                                          ? "#06b6d4"
+                                          : "#f59e0b",
+                                    }}
+                                  />
+                                </div>
+                                <span className="conf-text">
+                                  {(Number(event.confidence || 0) * 100).toFixed(1)}%
+                                </span>
+                              </div>
+                            </td>
+                            <td><code>{event.camera_id}</code></td>
+                            <td>
+                              <span className="timestamp-badge">
+                                <Icon name="clock" size={12} />{" "}
+                                {event.event_timestamp ? new Date(event.event_timestamp).toLocaleString() : "Live"}
+                              </span>
+                            </td>
+                            <td>
+                              <span
+                                className={`badge-pill ${
+                                  isPending
+                                    ? "badge-amber"
+                                    : isAuto
+                                    ? "badge-cyan"
+                                    : "badge-green"
+                                }`}
+                              >
+                                {event.review_status === "auto_reviewed" || event.review_status === "auto_resolved"
+                                  ? "Auto-Resolved (≥65%)"
+                                  : event.review_status === "auto_escalated_and_resolved"
+                                  ? "Auto-Escalated (15m)"
+                                  : event.review_status === "reviewed"
+                                  ? "Reviewed & Resolved"
+                                  : "Pending Review"}
+                              </span>
+                            </td>
+                            <td>
+                              {isPending ? (
+                                <button
+                                  className="action-resolve-btn"
+                                  onClick={() => markAsReviewed(event.id, event.event_type)}
+                                  title="Acknowledge and mark resolved"
+                                >
+                                  <Icon name="checkCircle" size={13} /> Resolve
+                                </button>
+                              ) : (
+                                <span className="resolved-check-pill">
+                                  <Icon name="check" size={13} /> Resolved
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                /* CARDS VIEW */
+                <div className="incident-cards-grid">
+                  {filteredEvents.map((event) => {
+                    const isPending = event.review_status === "pending_review";
+                    return (
+                      <div key={event.id} className={`incident-card ${isPending ? "card-hazard-pending" : ""}`}>
+                        <div className="incident-card-top">
+                          <span className="incident-card-id">#{event.id}</span>
+                          <span className={`badge-pill ${isPending ? "badge-amber" : "badge-green"}`}>
+                            {isPending ? "Needs Review" : "Resolved"}
+                          </span>
+                        </div>
+                        <h4 className="incident-card-title">
+                          {event.event_type.replace(/_/g, " ").toUpperCase()}
+                        </h4>
+                        {event.image_url && (
+                          <div
+                            className="incident-card-photo-wrap"
+                            onClick={() => setSelectedPhotoUrl(event.image_url.startsWith("http") ? event.image_url : `${API_URL}${event.image_url}`)}
+                            title="Click to view full captured picture"
+                          >
+                            <img
+                              src={event.image_url.startsWith("http") ? event.image_url : `${API_URL}${event.image_url}`}
+                              alt="Captured evidence"
+                              className="incident-card-photo"
+                            />
+                            <span className="photo-evidence-tag">📷 Captured Photo</span>
+                          </div>
+                        )}
+                        <div className="incident-card-meta">
+                          <div>
+                            <span>Certainty:</span>
+                            <strong>{(Number(event.confidence || 0) * 100).toFixed(1)}%</strong>
+                          </div>
+                          <div>
+                            <span>Camera:</span>
+                            <code>{event.camera_id}</code>
+                          </div>
+                        </div>
+                        <div className="incident-card-time">
+                          <Icon name="clock" size={12} />{" "}
+                          {event.event_timestamp ? new Date(event.event_timestamp).toLocaleTimeString() : "Now"}
+                        </div>
+                        {isPending && (
+                          <button
+                            className="primary-btn card-resolve-action"
+                            onClick={() => markAsReviewed(event.id, event.event_type)}
+                          >
+                            <Icon name="checkCircle" size={14} /> Review & Resolve
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
           </div>
         )}
-      </section>
 
-      <footer>
-        Saraathi AI Child Safety App · FastAPI · PostgreSQL
+        {/* TAB 2: VISUAL ANALYTICS & TRENDS */}
+        {activeTab === "analytics" && (
+          <AnalyticsCharts events={events} />
+        )}
+
+        {/* TAB 3: CHILD ATTENDANCE & FACE HUB */}
+        {activeTab === "attendance" && (
+          <AttendanceView API_URL={API_URL} />
+        )}
+
+        {/* TAB 4: DISPATCH AUDIT RECEIPTS */}
+        {activeTab === "notifications" && (
+          <NotificationAuditView API_URL={API_URL} userContact={userContact} />
+        )}
+
+        {/* TAB 5: AI ENGINE & SYSTEM DIAGNOSTICS */}
+        {activeTab === "diagnostics" && (
+          <SystemDiagnosticsView
+            API_URL={API_URL}
+            STREAM_URL={STREAM_URL}
+            userContact={userContact}
+            handleManualReset={handleManualReset}
+          />
+        )}
+      </main>
+
+      {/* FOOTER */}
+      <footer className="sentinel-footer">
+        <div>
+          <strong>Saarthi AI Sentinel Platform</strong> · Multi-Model Edge Vision Safety Monitor
+        </div>
+        <div>
+          FastAPI Gateway · PostgreSQL 18 Data Engine · ConvNeXt + YOLOv8 + YuNet
+        </div>
       </footer>
-    </main>
+
+      {/* CAPTURED EVIDENCE PHOTO MODAL */}
+      {selectedPhotoUrl && (
+        <div className="modal-backdrop" onClick={() => setSelectedPhotoUrl(null)}>
+          <div className="modal-dialog photo-modal-dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>Captured Unknown Person Visual Evidence (&gt;10s Loitering)</h3>
+              <button className="modal-close-btn" onClick={() => setSelectedPhotoUrl(null)}>✕</button>
+            </div>
+            <div className="photo-modal-body">
+              <img src={selectedPhotoUrl} alt="Captured Unknown Person" className="photo-modal-img" />
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
