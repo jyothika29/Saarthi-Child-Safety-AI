@@ -106,12 +106,29 @@ stream_app.add_middleware(
         "http://127.0.0.1:5173",
     ],
     allow_credentials=False,
-    allow_methods=["GET"],
+    allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
 
 latest_jpeg_bytes = None
 frame_lock = threading.Lock()
+
+# ---------------------------------------------------------------------------
+# Multi-camera switch state
+# Maps camera_id string -> physical device index (or path)
+# camera_01 = device 0 (laptop built-in), camera_02 = device 1 (external USB webcam)
+# camera_03 = device 2 (third camera if available), etc.
+# ---------------------------------------------------------------------------
+CAMERA_DEVICE_MAP: dict[str, int] = {
+    "camera_01": 0,
+    "camera_02": 1,
+    "camera_03": 2,
+}
+
+# Shared state: which camera the detector should switch to next
+# None = no pending switch, otherwise contains the target camera id
+_pending_camera_switch: dict = {"camera_id": None, "device_index": None}
+_switch_lock = threading.Lock()
 
 
 def generate_mjpeg_stream():
@@ -165,6 +182,33 @@ def stream_health():
     }
 
 
+@stream_app.post("/switch_camera")
+def switch_camera(camera_id: str = "camera_01"):
+    """
+    Hot-swap the active camera device.
+    camera_id must be one of: camera_01, camera_02, camera_03
+    Maps to physical device indices defined in CAMERA_DEVICE_MAP.
+    """
+    if camera_id not in CAMERA_DEVICE_MAP:
+        from fastapi import HTTPException as _HTTPException
+        raise _HTTPException(
+            status_code=400,
+            detail=f"Unknown camera_id '{camera_id}'. Valid options: {list(CAMERA_DEVICE_MAP.keys())}",
+        )
+
+    device_index = CAMERA_DEVICE_MAP[camera_id]
+    with _switch_lock:
+        _pending_camera_switch["camera_id"] = camera_id
+        _pending_camera_switch["device_index"] = device_index
+
+    print(f"\x1b[36m[CAMERA SWITCH]\x1b[0m Requested switch to {camera_id} -> device index {device_index}")
+    return {
+        "status": "switching",
+        "camera_id": camera_id,
+        "device_index": device_index,
+    }
+
+
 def start_stream_server(host=STREAM_HOST, port=STREAM_PORT):
     uvicorn.run(
         stream_app,
@@ -172,6 +216,57 @@ def start_stream_server(host=STREAM_HOST, port=STREAM_PORT):
         port=port,
         log_level="warning",
     )
+
+
+class SyntheticCamera:
+    """Fallback camera stream simulator when physical webcam is blocked by OS or shutter."""
+    def __init__(self, width=640, height=480, fps=30):
+        self.width = width
+        self.height = height
+        self.fps = fps
+        self._frame_count = 0
+        self._opened = True
+
+    def isOpened(self):
+        return self._opened
+
+    def read(self):
+        if not self._opened:
+            return False, None
+        self._frame_count += 1
+        time.sleep(1.0 / self.fps)
+        # Create dark blue-gray security camera backdrop
+        frame = np.full((self.height, self.width, 3), (35, 30, 28), dtype=np.uint8)
+        # Add subtle grid lines
+        for y in range(0, self.height, 60):
+            cv2.line(frame, (0, y), (self.width, y), (45, 40, 38), 1)
+        for x in range(0, self.width, 80):
+            cv2.line(frame, (x, 0), (x, self.height), (45, 40, 38), 1)
+        # Add safety camera info
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cv2.putText(frame, "SAARTHI AI CHILD SAFETY - CAMERA FEED", (30, 45), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 220, 255), 2)
+        cv2.putText(frame, f"LIVE STANDBY | {now_str}", (30, 80), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (180, 180, 180), 1)
+        cv2.putText(frame, "Monitoring: Fire, Smoke, Physical Safety & Attendance", (30, 110), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (120, 200, 120), 1)
+        cv2.putText(frame, "Webcam shutter closed / DirectShow busy", (30, self.height - 40), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (160, 160, 160), 1)
+        # Small pulsating live indicator
+        pulse = int(128 + 127 * np.sin(self._frame_count * 0.1))
+        cv2.circle(frame, (self.width - 40, 45), 10, (0, pulse, 0), -1)
+        return True, frame
+
+    def release(self):
+        self._opened = False
+
+    def set(self, prop, val):
+        return True
+
+    def get(self, prop):
+        if prop == cv2.CAP_PROP_FRAME_WIDTH:
+            return self.width
+        if prop == cv2.CAP_PROP_FRAME_HEIGHT:
+            return self.height
+        if prop == cv2.CAP_PROP_FPS:
+            return self.fps
+        return 0
 
 
 # ===========================================================================
@@ -204,10 +299,15 @@ class UnifiedSafetyDetector:
 
         # 1. Load Fire & Smoke YOLO model
         print("[INIT 1/2] Loading Fire & Smoke YOLO model...")
-        weights_path = hf_hub_download(
-            repo_id="rabahdev/fire-smoke-yolov8n",
-            filename="best.pt",
-        )
+        local_weights = BASE_DIR / "fire_smoke_best.pt"
+        if local_weights.exists():
+            weights_path = str(local_weights)
+            print(f"[OK] Using local YOLO weights: {local_weights.name}")
+        else:
+            weights_path = hf_hub_download(
+                repo_id="rabahdev/fire-smoke-yolov8n",
+                filename="best.pt",
+            )
         self.yolo_model = YOLO(weights_path)
         if self.device.type == "cuda":
             self.yolo_model.to(self.device)
@@ -602,10 +702,10 @@ class UnifiedSafetyDetector:
             status_text = "WARNING: SMOKE DETECTED"
             status_color = (0, 140, 255)
         elif self.is_unknown_hazard_active:
-            status_text = f"SECURITY ALERT: UNKNOWN PERSON PRESENT ({int(self.unknown_person_duration)}s > 10s)!"
+            status_text = f"SECURITY ALERT: UNKNOWN PERSON ({int(self.unknown_person_duration)}s > 10s)"
             status_color = (0, 69, 255)
         elif self.is_fallback_mode:
-            status_text = "DEMO FEED: ENVIRONMENT SAFE (Webcam Offline - Check Privacy/Shutter)"
+            status_text = "DEMO FEED: ENVIRONMENT SAFE (Webcam Offline)"
             status_color = (180, 120, 20)
         else:
             status_text = "STATUS: SAFE / NORMAL ACTIVITY"
@@ -615,11 +715,21 @@ class UnifiedSafetyDetector:
         cv2.rectangle(overlay, (0, 0), (w, 52), (20, 20, 20), -1)
         cv2.addWeighted(overlay, 0.75, out, 0.25, 0, out)
 
-        cv2.circle(out, (22, 26), 10, status_color, -1)
-        cv2.putText(out, status_text, (42, 33), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2, cv2.LINE_AA)
+        # 1. Right-aligned FPS meter
+        fps_text = f"FPS: {fps:.1f}"
+        (fw, _), _ = cv2.getTextSize(fps_text, cv2.FONT_HERSHEY_SIMPLEX, 0.52, 2)
+        fps_x = w - fw - 16
+        cv2.putText(out, fps_text, (fps_x, 33), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 255, 255), 2, cv2.LINE_AA)
 
-        # FPS meter
-        cv2.putText(out, f"FPS: {fps:.1f}", (w - 110, 33), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 2, cv2.LINE_AA)
+        # 2. Status text with dynamic auto-scaling to guarantee zero overlap with FPS
+        cv2.circle(out, (22, 26), 10, status_color, -1)
+        avail_w = max(100, fps_x - 52)
+        font_scale = 0.60
+        (tw, _), _ = cv2.getTextSize(status_text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 2)
+        if tw > avail_w:
+            font_scale = max(0.38, font_scale * (avail_w / tw))
+
+        cv2.putText(out, status_text, (42, 33), cv2.FONT_HERSHEY_SIMPLEX, font_scale, (255, 255, 255), 2, cv2.LINE_AA)
 
         # Check-in confirmation banner ribbon
         if self.last_attendance_banner and (time.monotonic() - self.last_attendance_banner_time < 3.5):
@@ -643,7 +753,6 @@ class UnifiedSafetyDetector:
             f"Faces: {len(self.active_face_detections)} | "
             f"Checked-in: {len(self.attendance_logged_today)} | API: {backend_status}"
         )
-        cv2.putText(out, metrics_label, (15, h - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (240, 240, 240), 1, cv2.LINE_AA)
 
         # Abuse Progress Bar
         bar_x = w - 190
@@ -656,6 +765,14 @@ class UnifiedSafetyDetector:
         cv2.rectangle(out, (bar_x, bar_y), (bar_x + fill_w, bar_y + bar_h), bar_color, -1)
         thresh_x = int(bar_x + bar_w * VIOLENCE_PROB_THRESHOLD)
         cv2.line(out, (thresh_x, bar_y - 2), (thresh_x, bar_y + bar_h + 2), (0, 255, 255), 2)
+
+        # Auto-scale metrics label to avoid colliding with progress bar
+        avail_bar_w = max(100, bar_x - 25)
+        m_scale = 0.48
+        (mw, _), _ = cv2.getTextSize(metrics_label, cv2.FONT_HERSHEY_SIMPLEX, m_scale, 1)
+        if mw > avail_bar_w:
+            m_scale = max(0.35, m_scale * (avail_bar_w / mw))
+        cv2.putText(out, metrics_label, (15, h - 20), cv2.FONT_HERSHEY_SIMPLEX, m_scale, (240, 240, 240), 1, cv2.LINE_AA)
 
         return out
 
@@ -737,10 +854,11 @@ class UnifiedSafetyDetector:
                 print(f"[CAMERA] Fallback demo video loaded: {p.name}")
                 return cap, False, True, f"Demo Video ({p.name})"
 
-        return None, False, False, "No Source Found"
+        print("\x1b[36m[CAMERA SIMULATOR]\x1b[0m Starting synthetic safety standby stream.")
+        return SyntheticCamera(), False, True, "Simulated Standby Camera Feed"
 
     def run(self, source="0"):
-        global latest_jpeg_bytes
+        global latest_jpeg_bytes, DEFAULT_CAMERA_ID
 
         # Start background stream server
         print(f"[STREAM] Starting unified stream on http://{STREAM_HOST}:{STREAM_PORT} ...")
@@ -765,6 +883,41 @@ class UnifiedSafetyDetector:
 
         try:
             while True:
+                # -------------------------------------------------------
+                # Check for a pending camera switch request
+                # -------------------------------------------------------
+                with _switch_lock:
+                    switch_cam_id = _pending_camera_switch.get("camera_id")
+                    switch_dev_idx = _pending_camera_switch.get("device_index")
+
+                if switch_cam_id is not None:
+                    print(f"\x1b[36m[CAMERA SWITCH]\x1b[0m Switching to {switch_cam_id} (device {switch_dev_idx})...")
+                    new_cap, new_live, new_fallback, new_desc = self.open_camera_source(str(switch_dev_idx))
+                    if new_cap is not None:
+                        cap.release()
+                        cap = new_cap
+                        is_live_webcam = new_live
+                        is_fallback = new_fallback
+                        source_desc = new_desc
+                        self.is_fallback_mode = is_fallback
+                        self.source_desc = source_desc
+                        self.camera_id = switch_cam_id
+                        DEFAULT_CAMERA_ID = switch_cam_id
+                        # Reset violence/state buffers on camera switch
+                        self.violence_buffer.clear()
+                        self.prev_gray_frame = None
+                        self.smoothed_prob = 0.0
+                        self.raw_prob = 0.0
+                        self.consecutive_violations = 0
+                        self.is_violence_active = False
+                        frame_idx = 0
+                        print(f"\x1b[32m[CAMERA SWITCH OK]\x1b[0m Now streaming: {new_desc}")
+                    else:
+                        print(f"\x1b[31m[CAMERA SWITCH FAIL]\x1b[0m Could not open device {switch_dev_idx}. Keeping current feed.")
+                    with _switch_lock:
+                        _pending_camera_switch["camera_id"] = None
+                        _pending_camera_switch["device_index"] = None
+
                 ret, frame = cap.read()
                 if not ret or frame is None:
                     if is_fallback or not is_live_webcam:

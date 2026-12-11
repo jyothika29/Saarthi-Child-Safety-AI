@@ -1,0 +1,16 @@
+# Lightweight Cloud Dependencies for SAARTHI FastAPI + Video Violence Analyzer
+fastapi>=0.100.0
+uvicorn[standard]>=0.22.0
+pydantic>=2.0.0
+python-dotenv>=1.0.0
+requests>=2.28.0
+Werkzeug>=3.0.0
+
+# Database
+SQLAlchemy>=2.0.0
+psycopg2-binary>=2.9.0
+
+# Vision & Inference (headless OpenCV saves space and avoids X11/OpenGL deps)
+opencv-python-headless>=4.8.0
+pillow>=10.0.0
+numpy>=1.24.0

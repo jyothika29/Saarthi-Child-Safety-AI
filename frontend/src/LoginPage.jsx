@@ -1,11 +1,39 @@
 import { useState } from "react";
-import { Icon } from "./components/Icons";
+import { Icon, ChildSafetyLogo } from "./components/Icons";
+import { API_URL } from "./config";
 import "./App.css";
 
-const API_URL = "http://127.0.0.1:8000";
+const ROLE_OPTIONS = [
+  {
+    id: "admin",
+    label: "Admin",
+    badge: "Sender",
+    desc: "Sends alert mails & manages system",
+  },
+  {
+    id: "guardian",
+    label: "Guardian",
+    badge: "Receives Mails",
+    desc: "Receives child safety alert mails",
+  },
+  {
+    id: "parent",
+    label: "Parent",
+    badge: "Receives Mails",
+    desc: "Receives child safety alert mails",
+  },
+  {
+    id: "principal",
+    label: "Principal",
+    badge: "Receives Mails",
+    desc: "Receives school safety alert mails",
+  },
+];
 
 export default function LoginPage({ onLoginSuccess }) {
   const [isRegister, setIsRegister] = useState(false);
+  const [role, setRole] = useState("guardian");
+  const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [phone, setPhone] = useState("");
@@ -13,9 +41,9 @@ export default function LoginPage({ onLoginSuccess }) {
   const [loading, setLoading] = useState(false);
 
   function fillDemoCredentials() {
-    setEmail("admin@saraathi.ai");
-    setPassword("saraathi2026");
-    if (isRegister) setPhone("+919876543210");
+    setIsRegister(false);
+    setEmail("jyothikachowdhary07@gmail.com");
+    setPassword("");
     setErrorMsg("");
   }
 
@@ -25,7 +53,9 @@ export default function LoginPage({ onLoginSuccess }) {
     setLoading(true);
 
     const endpoint = isRegister ? "/auth/register" : "/auth/login";
-    const payload = isRegister ? { email, password, phone } : { email, password };
+    const payload = isRegister
+      ? { email, password, phone, full_name: fullName, role }
+      : { email, password };
 
     try {
       const resp = await fetch(`${API_URL}${endpoint}`, {
@@ -41,8 +71,12 @@ export default function LoginPage({ onLoginSuccess }) {
       }
 
       const userEmail = (data.email || email).trim().toLowerCase();
+      const userRole = (data.role || (isRegister ? role : "admin")).toLowerCase();
+      const userName = data.full_name || fullName || "";
+
       localStorage.setItem("saraathi_user", userEmail);
-      onLoginSuccess(userEmail);
+      localStorage.setItem("saraathi_role", userRole);
+      onLoginSuccess({ email: userEmail, role: userRole, full_name: userName });
     } catch (err) {
       setErrorMsg(err.message);
     } finally {
@@ -60,12 +94,12 @@ export default function LoginPage({ onLoginSuccess }) {
         {/* BRANDING HEADER */}
         <div className="portal-branding">
           <div className="portal-shield-icon">
-            <Icon name="shieldCheck" size={40} color="#00f2fe" />
+            <ChildSafetyLogo size={44} />
           </div>
-          <span className="portal-kicker">AUTONOMOUS CHILD SAFETY AI</span>
-          <h1>Saarthi Sentinel</h1>
+          <span className="portal-kicker">CHILD SAFETY AI</span>
+          <h1>SAARTHI</h1>
           <p className="portal-tagline">
-            Multi-Model Vision AI Incident Command & Real-Time Monitoring
+            Admin Alert Dispatch &amp; Guardian / Parent / Principal Access
           </p>
         </div>
 
@@ -76,14 +110,14 @@ export default function LoginPage({ onLoginSuccess }) {
             className={`auth-tab ${!isRegister ? "active-auth-tab" : ""}`}
             onClick={() => { setIsRegister(false); setErrorMsg(""); }}
           >
-            Operator Sign In
+            Login
           </button>
           <button
             type="button"
             className={`auth-tab ${isRegister ? "active-auth-tab" : ""}`}
             onClick={() => { setIsRegister(true); setErrorMsg(""); }}
           >
-            Register Guardian Device
+            Create Account
           </button>
         </div>
 
@@ -96,30 +130,74 @@ export default function LoginPage({ onLoginSuccess }) {
 
         {/* AUTH FORM */}
         <form onSubmit={handleSubmit} className="portal-form">
+          {isRegister && (
+            <>
+              <div className="form-field-group">
+                <label>SELECT ACCOUNT ROLE</label>
+                <div className="role-selector-grid">
+                  {ROLE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`role-option-card ${role === opt.id ? "role-option-active" : ""}`}
+                      onClick={() => setRole(opt.id)}
+                    >
+                      <div className="role-option-top">
+                        <strong>{opt.label}</strong>
+                        <span className={`role-mini-badge ${opt.id === "admin" ? "badge-sender" : "badge-receiver"}`}>
+                          {opt.badge}
+                        </span>
+                      </div>
+                      <span className="role-option-desc">{opt.desc}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="form-field-group">
+                <label>FULL NAME</label>
+                <div className="input-with-icon">
+                  <Icon name="user" size={16} className="field-icon" />
+                  <input
+                    type="text"
+                    placeholder={`Enter ${role} full name`}
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    required
+                  />
+                </div>
+              </div>
+            </>
+          )}
+
           <div className="form-field-group">
-            <label>GUARDIAN / OPERATOR EMAIL</label>
+            <label>{isRegister ? "EMAIL ADDRESS" : "ACCOUNT EMAIL (ADMIN / GUARDIAN / PARENT / PRINCIPAL)"}</label>
             <div className="input-with-icon">
-              <Icon name="user" size={16} className="field-icon" />
+              <Icon name="mail" size={16} className="field-icon" />
               <input
                 type="email"
-                placeholder="e.g. parent@school.org"
+                placeholder="e.g. principal@school.org"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
               />
             </div>
             <span className="field-hint">
-              Target destination for automated hazard dispatch notifications
+              {isRegister
+                ? role === "admin"
+                  ? "Admin manages monitoring and dispatches alert mails"
+                  : `Registered ${role} email will automatically receive safety alert mails`
+                : "Sign in with your Admin, Guardian, Parent, or Principal account"}
             </span>
           </div>
 
           <div className="form-field-group">
-            <label>COMMAND ACCESS PASSWORD</label>
+            <label>PASSWORD</label>
             <div className="input-with-icon">
               <Icon name="shield" size={16} className="field-icon" />
               <input
                 type="password"
-                placeholder="Enter password"
+                placeholder="Enter password (min 4 characters)"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
@@ -129,7 +207,7 @@ export default function LoginPage({ onLoginSuccess }) {
 
           {isRegister && (
             <div className="form-field-group">
-              <label>SMS DISPATCH NUMBER (OPTIONAL)</label>
+              <label>PHONE / SMS NUMBER (OPTIONAL)</label>
               <div className="input-with-icon">
                 <Icon name="bell" size={16} className="field-icon" />
                 <input
@@ -148,17 +226,17 @@ export default function LoginPage({ onLoginSuccess }) {
                 <Icon name="refreshCw" size={16} className="spin" /> Authenticating...
               </span>
             ) : isRegister ? (
-              "Deploy & Register Account"
+              `Create ${role.charAt(0).toUpperCase() + role.slice(1)} Account`
             ) : (
-              "Enter Sentinel Dashboard"
+              "Login"
             )}
           </button>
         </form>
 
-        {/* QUICK FILL DEMO */}
+        {/* QUICK FILL ADMIN */}
         <div className="demo-credentials-helper">
           <button type="button" className="demo-fill-btn" onClick={fillDemoCredentials}>
-            <Icon name="zap" size={14} color="#00f2fe" /> Quick Fill Demo Credentials
+            <Icon name="zap" size={14} color="#00f2fe" /> Fill Admin Email (Jyothika)
           </button>
         </div>
 
@@ -170,15 +248,15 @@ export default function LoginPage({ onLoginSuccess }) {
           </div>
           <div className="feature-pill">
             <Icon name="flame" size={14} color="#f97316" />
-            <span>Fire & Smoke</span>
+            <span>Fire &amp; Smoke</span>
           </div>
           <div className="feature-pill">
             <Icon name="users" size={14} color="#3b82f6" />
             <span>Face ID</span>
           </div>
           <div className="feature-pill">
-            <Icon name="bell" size={14} color="#10b981" />
-            <span>Auto Dispatch</span>
+            <Icon name="mail" size={14} color="#10b981" />
+            <span>Mail Alerts</span>
           </div>
         </div>
       </div>

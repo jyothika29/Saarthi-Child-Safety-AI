@@ -27,7 +27,11 @@ export default function SystemDiagnosticsView({
       if (resp.ok) {
         const data = await resp.json();
         setApiHealth("Operational (200 OK)");
-        setDbHealth(data.database === "connected" ? "Connected (PostgreSQL 18)" : "Disconnected");
+        setDbHealth(
+          data.database === "connected"
+            ? `Connected (${(data.dialect || "sqlite").toUpperCase()})`
+            : "Disconnected"
+        );
       } else {
         setApiHealth(`Degraded (${resp.status})`);
         setDbHealth("Unknown");

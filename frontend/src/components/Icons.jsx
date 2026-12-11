@@ -1,3 +1,54 @@
+export function ChildSafetyLogo({ size = 32, className = "" }) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width={size}
+      height={size}
+      viewBox="0 0 32 32"
+      fill="none"
+      className={className}
+      aria-label="SAARTHI Child Safety Logo"
+    >
+      <defs>
+        <linearGradient id="saarthiShieldGrad" x1="4" y1="3" x2="28" y2="29" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#00f2fe" />
+          <stop offset="100%" stopColor="#3b82f6" />
+        </linearGradient>
+      </defs>
+      {/* Outer protective shield */}
+      <path
+        d="M16 2.5L5.5 6.8v7.6c0 6.9 4.5 13 10.5 15.1 6-2.1 10.5-8.2 10.5-15.1V6.8L16 2.5z"
+        fill="url(#saarthiShieldGrad)"
+        fillOpacity="0.16"
+        stroke="url(#saarthiShieldGrad)"
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
+      {/* Guardian figure (left) */}
+      <circle cx="12.2" cy="11.2" r="2.3" fill="url(#saarthiShieldGrad)" />
+      <path
+        d="M8.5 21.2c0-2.6 1.7-4.5 3.7-4.5 1.3 0 2.5.8 3.2 2"
+        stroke="url(#saarthiShieldGrad)"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+      />
+      {/* Child figure (right) */}
+      <circle cx="19.8" cy="13.5" r="1.85" fill="#10b981" />
+      <path
+        d="M16.2 18.8c.7-1.1 1.7-1.7 3.6-1.7 1.8 0 3.1 1.4 3.4 4.1"
+        stroke="#10b981"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+      {/* Protective heart / care accent above */}
+      <path
+        d="M16 9.3c-.6-.9-2-.7-2 .5 0 1 .9 1.7 2 2.5 1.1-.8 2-1.5 2-2.5 0-1.2-1.4-1.4-2-.5z"
+        fill="#f59e0b"
+      />
+    </svg>
+  );
+}
+
 export function Icon({ name, size = 18, className = "", color = "currentColor", ...props }) {
   const icons = {
     shield: (
@@ -246,6 +297,44 @@ export function Icon({ name, size = 18, className = "", color = "currentColor", 
     ),
     check: (
       <polyline points="20 6 9 17 4 12" />
+    ),
+    edit: (
+      <>
+        <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+        <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+      </>
+    ),
+    image: (
+      <>
+        <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+        <circle cx="8.5" cy="8.5" r="1.5" />
+        <polyline points="21 15 16 10 5 21" />
+      </>
+    ),
+    upload: (
+      <>
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+        <polyline points="17 8 12 3 7 8" />
+        <line x1="12" y1="3" x2="12" y2="15" />
+      </>
+    ),
+    film: (
+      <>
+        <rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18" />
+        <line x1="7" y1="2" x2="7" y2="22" />
+        <line x1="17" y1="2" x2="17" y2="22" />
+        <line x1="2" y1="12" x2="22" y2="12" />
+        <line x1="2" y1="7" x2="7" y2="7" />
+        <line x1="2" y1="17" x2="7" y2="17" />
+        <line x1="17" y1="17" x2="22" y2="17" />
+        <line x1="17" y1="7" x2="22" y2="7" />
+      </>
+    ),
+    mail: (
+      <>
+        <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z" />
+        <polyline points="22,6 12,13 2,6" />
+      </>
     ),
   };
 

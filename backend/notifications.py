@@ -39,14 +39,27 @@ LAST_GEO_FETCH = 0.0
 
 recent_notification_logs = []
 MAX_LOGS = 50
+_log_seq = 0
 
 
-def record_log(channel: str, status: str, recipient: str, details: str):
+def record_log(
+    channel: str,
+    status: str,
+    recipient: str,
+    details: str,
+    event_type: str = "safety_alert",
+    recipient_role: str = "",
+):
+    global _log_seq
+    _log_seq += 1
     log_entry = {
+        "id": _log_seq,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "channel": channel,
         "status": status,
         "recipient": recipient,
+        "recipient_role": recipient_role,
+        "event_type": event_type,
         "details": details,
     }
     recent_notification_logs.insert(0, log_entry)
@@ -203,7 +216,15 @@ def resolve_current_geo() -> dict:
     }
 
 
-def get_incident_payload(event_type: str, camera_id: str, confidence: float, timestamp: str, reviewer: str = "", location: str = None):
+def get_incident_payload(
+    event_type: str,
+    camera_id: str,
+    confidence: float,
+    timestamp: str,
+    reviewer: str = "",
+    location: str = None,
+    details: dict = None,
+):
     """
     Generates tailored subject, plain text, and HTML body with verified
     location, latitude/longitude coordinates, and Google Maps direct link.
@@ -385,7 +406,71 @@ def get_incident_payload(event_type: str, camera_id: str, confidence: float, tim
         """
 
     # ------------------------------------------------------------------
-    # 4. VIOLENCE & ABUSE INCIDENT TEMPLATE (PHYSICAL SAFETY)
+    # 4. UPLOADED VIDEO VIOLENCE / ABNORMAL ACTIVITY TEMPLATE
+    # ------------------------------------------------------------------
+    elif event_type == "violence_detected" and details and details.get("source_type") == "uploaded_video":
+        video_name = details.get("filename", "uploaded_video.mp4")
+        peak_start = details.get("peak_start_sec", 0.0)
+        peak_end = details.get("peak_end_sec", 0.0)
+        violent_wins = details.get("violent_windows_count", 1)
+        total_wins = details.get("windows_analyzed", 1)
+        duration_sec = details.get("duration_seconds", 0.0)
+
+        subject = f"🚨 [VIDEO ALERT] Abnormal Activity / Violence Detected in '{video_name}' ({pct}%)"
+        plain_text = (
+            f"===========================================================\n"
+            f"      SARAATHI CHILD SAFETY - VIDEO VIOLENCE ALERT         \n"
+            f"===========================================================\n"
+            f"INCIDENT TYPE: ABNORMAL ACTIVITY / CHILDREN FIGHTING / VIOLENCE\n"
+            f"SEVERITY: CRITICAL (IMMEDIATE ATTENTION REQUIRED)\n"
+            f"-----------------------------------------------------------\n"
+            f"VIDEO ANALYSIS SUMMARY:\n"
+            f"• Uploaded Video      : {video_name}\n"
+            f"• Peak Confidence     : {pct}% (ResNet18 + Spatio-Temporal LSTM)\n"
+            f"• Detected Segment    : {peak_start:.1f}s - {peak_end:.1f}s (Duration: {duration_sec:.1f}s)\n"
+            f"• Violent Windows     : {violent_wins} of {total_wins} analyzed segments\n"
+            f"• Source Tag          : {camera_id}\n"
+            f"• Analysis Timestamp  : {timestamp}\n"
+            f"• Monitoring Location : {loc_display}{maps_plain}\n"
+            f"-----------------------------------------------------------\n"
+            f"RECOMMENDED IMMEDIATE ACTION:\n"
+            f"1. Inspect the attached peak-violence evidence frame.\n"
+            f"2. Verify child safety and intervene in the affected area.\n"
+            f"3. Review full incident timeline in the Saarthi Dashboard.\n"
+            f"===========================================================\n"
+            f"Sent automatically by Saraathi Child Safety AI Video Analyzer.\n"
+        )
+        html_content = f"""
+        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; border: 1px solid #fca5a5; border-radius: 8px; overflow: hidden; background: #ffffff;">
+            <div style="background: #dc2626; color: #ffffff; padding: 20px; text-align: center;">
+                <h2 style="margin: 0; font-size: 22px;">🚨 VIOLENCE DETECTED IN UPLOADED VIDEO</h2>
+                <p style="margin: 5px 0 0; font-size: 13px; opacity: 0.9;">Saraathi Child Safety Abnormal Activity Scanner</p>
+            </div>
+            <div style="padding: 24px; color: #1f2937;">
+                <p style="font-size: 15px; line-height: 1.5; color: #374151;">
+                    An uploaded video analyzed by the <strong>Saraathi ResNet18 + LSTM</strong> engine triggered a high-confidence <strong>violence / physical altercation</strong> alert.
+                </p>
+                <table style="width: 100%; border-collapse: collapse; margin: 20px 0; background: #fef2f2; border-radius: 6px;">
+                    <tr><td style="padding: 10px; font-weight: bold; width: 38%; border-bottom: 1px solid #fee2e2;">Uploaded Video:</td><td style="padding: 10px; color: #991b1b; font-weight: bold; border-bottom: 1px solid #fee2e2;">🎬 {video_name}</td></tr>
+                    <tr><td style="padding: 10px; font-weight: bold; border-bottom: 1px solid #fee2e2;">Peak Fight Probability:</td><td style="padding: 10px; color: #dc2626; font-weight: bold; border-bottom: 1px solid #fee2e2;">{pct}%</td></tr>
+                    <tr><td style="padding: 10px; font-weight: bold; border-bottom: 1px solid #fee2e2;">Detected Time Segment:</td><td style="padding: 10px; border-bottom: 1px solid #fee2e2;">{peak_start:.1f}s – {peak_end:.1f}s (of {duration_sec:.1f}s video)</td></tr>
+                    <tr><td style="padding: 10px; font-weight: bold; border-bottom: 1px solid #fee2e2;">Violent Segments:</td><td style="padding: 10px; border-bottom: 1px solid #fee2e2;">{violent_wins} / {total_wins} windows</td></tr>
+                    <tr><td style="padding: 10px; font-weight: bold; border-bottom: 1px solid #fee2e2;">Monitoring Location:</td><td style="padding: 10px; border-bottom: 1px solid #fee2e2; font-weight: bold; color: #1e3a8a;">📍 {loc_display}</td></tr>
+                    <tr><td style="padding: 10px; font-weight: bold; border-bottom: 1px solid #fee2e2;">GPS Coordinates:</td><td style="padding: 10px; border-bottom: 1px solid #fee2e2;">🌐 {coords_str} {maps_html}</td></tr>
+                    <tr><td style="padding: 10px; font-weight: bold;">Analysis Timestamp:</td><td style="padding: 10px;">{timestamp}</td></tr>
+                </table>
+                <div style="background: #f3f4f6; padding: 14px; border-radius: 6px; font-size: 13px; color: #4b5563;">
+                    <strong>Next Steps:</strong> Please review the attached peak-violence evidence snapshot and verify child safety immediately. Full segment timeline is logged in the Saarthi Dashboard.
+                </div>
+            </div>
+            <div style="background: #f9fafb; padding: 12px; text-align: center; font-size: 11px; color: #9ca3af; border-top: 1px solid #e5e7eb;">
+                Saraathi Child Safety Platform · Automated Video Violence Detection
+            </div>
+        </div>
+        """
+
+    # ------------------------------------------------------------------
+    # 5. VIOLENCE & ABUSE INCIDENT TEMPLATE (PHYSICAL SAFETY)
     # ------------------------------------------------------------------
     else:
         subject = f"🥊 [BEHAVIORAL ALERT] Physical Altercation / Abuse Incident Resolved at {loc_display}"
@@ -472,48 +557,253 @@ def send_sms_to_user(phone: str, message: str) -> bool:
         return True
 
 
-def send_email_to_user(email: str, subject: str, plain_text: str, html_content: str) -> bool:
-    """Sends rich multipart HTML & plain text Email to the logged-in user's email."""
-    if SMTP_HOST and SMTP_USER and SMTP_PASSWORD:
+def _send_via_https_webhook(
+    webhook_url: str,
+    email: str,
+    subject: str,
+    plain_text: str,
+    html_content: str,
+    attachment_path: str = None,
+) -> bool:
+    """Sends alert email via an HTTPS webhook (e.g. Google Apps Script) over port 443."""
+    import base64
+
+    payload = {
+        "to": email,
+        "subject": subject,
+        "text": plain_text,
+        "html": html_content,
+    }
+    att_file = Path(attachment_path) if attachment_path else None
+    if att_file and att_file.exists():
+        payload["attachment_name"] = att_file.name
+        payload["attachment_base64"] = base64.b64encode(att_file.read_bytes()).decode("utf-8")
+
+    resp = requests.post(webhook_url, json=payload, timeout=15)
+    return resp.status_code in (200, 201, 202)
+
+
+def _send_via_resend(
+    api_key: str,
+    from_email: str,
+    email: str,
+    subject: str,
+    plain_text: str,
+    html_content: str,
+    attachment_path: str = None,
+) -> bool:
+    """Sends alert email via Resend HTTPS API (port 443)."""
+    import base64
+
+    payload = {
+        "from": from_email,
+        "to": [email],
+        "subject": subject,
+        "text": plain_text,
+        "html": html_content,
+    }
+    att_file = Path(attachment_path) if attachment_path else None
+    if att_file and att_file.exists():
+        payload["attachments"] = [
+            {
+                "filename": att_file.name,
+                "content": base64.b64encode(att_file.read_bytes()).decode("utf-8"),
+            }
+        ]
+    resp = requests.post(
+        "https://api.resend.com/emails",
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        json=payload,
+        timeout=15,
+    )
+    return resp.status_code in (200, 201)
+
+
+def send_email_to_user(
+    email: str,
+    subject: str,
+    plain_text: str,
+    html_content: str,
+    event_type: str = "safety_alert",
+    attachment_path: str = None,
+    recipient_role: str = "",
+    sender_name: str = "Jyothika (SAARTHI Admin)",
+    reply_to: str = "",
+) -> bool:
+    """Sends rich multipart HTML & plain text Email (HTTPS relay/Resend if configured, else SMTP)."""
+    load_dotenv(BASE_DIR / ".env", override=True)
+    email_webhook_url = os.getenv("EMAIL_WEBHOOK_URL", "").strip()
+    resend_api_key = os.getenv("RESEND_API_KEY", "").strip()
+    resend_from = os.getenv("RESEND_FROM", "SAARTHI Admin <onboarding@resend.dev>").strip()
+
+    smtp_host = os.getenv("SMTP_HOST", SMTP_HOST)
+    smtp_port = int(os.getenv("SMTP_PORT", str(SMTP_PORT)))
+    smtp_user = os.getenv("SMTP_USER", SMTP_USER)
+    smtp_password = os.getenv("SMTP_PASSWORD", SMTP_PASSWORD)
+
+    if email_webhook_url:
+        try:
+            ok = _send_via_https_webhook(email_webhook_url, email, subject, plain_text, html_content, attachment_path)
+            if ok:
+                record_log("Email (HTTPS)", "Delivered", email, "Sent via HTTPS Mail Relay", event_type=event_type, recipient_role=recipient_role)
+                return True
+            record_log("Email (HTTPS)", "Failed", email, "Webhook returned non-200 status", event_type=event_type, recipient_role=recipient_role)
+        except Exception as e:
+            record_log("Email (HTTPS)", "Error", email, str(e), event_type=event_type, recipient_role=recipient_role)
+
+    if resend_api_key:
+        try:
+            ok = _send_via_resend(resend_api_key, resend_from, email, subject, plain_text, html_content, attachment_path)
+            if ok:
+                record_log("Email (HTTPS)", "Delivered", email, "Sent via Resend API", event_type=event_type, recipient_role=recipient_role)
+                return True
+            record_log("Email (HTTPS)", "Failed", email, "Resend API error", event_type=event_type, recipient_role=recipient_role)
+        except Exception as e:
+            record_log("Email (HTTPS)", "Error", email, str(e), event_type=event_type, recipient_role=recipient_role)
+
+    if smtp_host and smtp_user and smtp_password:
         try:
             import smtplib
+            from email.mime.image import MIMEImage
             from email.mime.multipart import MIMEMultipart
             from email.mime.text import MIMEText
+            from email.utils import formataddr
 
-            msg = MIMEMultipart("alternative")
+            alt_part = MIMEMultipart("alternative")
+            alt_part.attach(MIMEText(plain_text, "plain"))
+            alt_part.attach(MIMEText(html_content, "html"))
+
+            att_file = Path(attachment_path) if attachment_path else None
+            if att_file and att_file.exists():
+                msg = MIMEMultipart("mixed")
+                msg.attach(alt_part)
+                img_data = att_file.read_bytes()
+                img_part = MIMEImage(img_data, name=att_file.name)
+                img_part.add_header("Content-Disposition", "attachment", filename=att_file.name)
+                msg.attach(img_part)
+            else:
+                msg = alt_part
+
             msg["Subject"] = subject
-            msg["From"] = SMTP_USER
+            msg["From"] = formataddr((sender_name or "SAARTHI Admin", smtp_user))
             msg["To"] = email
+            if reply_to and "@" in reply_to:
+                msg["Reply-To"] = reply_to
 
-            part1 = MIMEText(plain_text, "plain")
-            part2 = MIMEText(html_content, "html")
-            msg.attach(part1)
-            msg.attach(part2)
-
-            with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=5) as server:
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
                 server.starttls()
-                server.login(SMTP_USER, SMTP_PASSWORD)
+                server.login(smtp_user, smtp_password)
                 server.send_message(msg)
 
-            record_log("Email (SMTP)", "Delivered", email, f"Real Email delivered via {SMTP_HOST}")
-            print(f"\x1b[32m[EMAIL DISPATCH SUCCESS]\x1b[0m Sent to {email} via {SMTP_HOST}")
+            record_log(
+                "Email (SMTP)",
+                "Delivered",
+                email,
+                f"Sent by Admin ({smtp_user}) via {smtp_host}",
+                event_type=event_type,
+                recipient_role=recipient_role,
+            )
+            print(f"\x1b[32m[EMAIL DISPATCH SUCCESS]\x1b[0m Admin ({smtp_user}) -> {email} ({recipient_role or 'recipient'})")
             return True
         except Exception as e:
             print(f"\x1b[31m[EMAIL SMTP ERROR]\x1b[0m {e}")
-            record_log("Email (SMTP)", "Error", email, str(e))
+            record_log("Email (SMTP)", "Error", email, str(e), event_type=event_type, recipient_role=recipient_role)
             return False
     else:
-        print(f"\n\x1b[34m[EMAIL SENT TO USER]\x1b[0m Recipient: {email}\nSubject: {subject}\n{plain_text}\n")
-        record_log("Email (Simulated)", "Delivered", email, f"Formatted alert delivered to {email}")
+        print(f"\n\x1b[34m[EMAIL SENT TO USER]\x1b[0m Recipient: {email} ({recipient_role})\nSubject: {subject}\n{plain_text}\n")
+        record_log(
+            "Email (Simulated)",
+            "Delivered",
+            email,
+            f"Formatted alert delivered to {email}",
+            event_type=event_type,
+            recipient_role=recipient_role,
+        )
         return True
 
 
-def notify_account_holder(recipient: str, event_type: str, camera_id: str, confidence: float, timestamp: str, location: str = None):
-    """Dispatches the customized message corresponding to the incident type with actual location & GPS coordinates."""
-    subject, plain_text, html_content = get_incident_payload(event_type, camera_id, confidence, timestamp, location=location)
-    recipient = recipient.strip()
+def notify_account_holder(
+    recipient: str,
+    event_type: str,
+    camera_id: str,
+    confidence: float,
+    timestamp: str,
+    location: str = None,
+    details: dict = None,
+    attachment_path: str = None,
+    recipients_list: list = None,
+    sender_name: str = "Jyothika (SAARTHI Admin)",
+    reply_to: str = "jyothikachowdhary07@gmail.com",
+):
+    """
+    Dispatches the customized safety alert from the Admin SMTP sender to all
+    registered Guardians, Parents, Principals (and/or the specified recipient).
+    """
+    load_dotenv(BASE_DIR / ".env", override=True)
+    admin_email = os.getenv("SMTP_USER", "").strip()
 
-    if "@" in recipient:
-        return send_email_to_user(recipient, subject, plain_text, html_content)
-    else:
-        return send_sms_to_user(recipient, plain_text)
+    subject, plain_text, html_content = get_incident_payload(
+        event_type, camera_id, confidence, timestamp, location=location, details=details
+    )
+
+    # Build deduplicated list of (target_email, role_label)
+    targets: list[tuple[str, str]] = []
+    seen_lower: set[str] = set()
+
+    def _add_target(raw_target: str, role_lbl: str = ""):
+        clean = (raw_target or "").strip()
+        if not clean:
+            return
+        if "@" in clean and clean.lower().endswith("@saraathi.ai"):
+            return
+        key = clean.lower()
+        if key not in seen_lower:
+            seen_lower.add(key)
+            targets.append((clean, role_lbl))
+
+    if recipients_list:
+        for item in recipients_list:
+            if isinstance(item, dict):
+                _add_target(item.get("email", ""), item.get("role", ""))
+            else:
+                _add_target(str(item), "")
+
+    _add_target(recipient, "")
+
+    if not targets and admin_email:
+        _add_target(admin_email, "admin")
+
+    any_success = False
+    for target, role_lbl in targets:
+        if "@" in target:
+            ok = send_email_to_user(
+                target,
+                subject,
+                plain_text,
+                html_content,
+                event_type=event_type,
+                attachment_path=attachment_path,
+                recipient_role=role_lbl,
+                sender_name=sender_name,
+                reply_to=reply_to,
+            )
+            if ok:
+                any_success = True
+        else:
+            ok = send_sms_to_user(target, plain_text)
+            if ok:
+                any_success = True
+            if admin_email and admin_email.lower() not in seen_lower:
+                send_email_to_user(
+                    admin_email,
+                    subject,
+                    plain_text,
+                    html_content,
+                    event_type=event_type,
+                    attachment_path=attachment_path,
+                    recipient_role="admin",
+                    sender_name=sender_name,
+                    reply_to=reply_to,
+                )
+
+    return any_success

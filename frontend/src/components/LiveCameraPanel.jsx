@@ -29,12 +29,32 @@ export default function LiveCameraPanel({
   onReviewEvent,
 }) {
   const [selectedCam, setSelectedCam] = useState("camera_01");
+  const [switching, setSwitching] = useState(false);
   const [zoomLevel, setZoomLevel] = useState(1);
   const [showReticle, setShowReticle] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [snapshotFlash, setSnapshotFlash] = useState(false);
   const [sysTime, setSysTime] = useState(get24HourTime);
   const cameraContainerRef = useRef(null);
+
+  // Switch the active physical camera via the AI engine stream API
+  async function switchCamera(camId) {
+    if (camId === selectedCam || switching) return;
+    setSwitching(true);
+    setSelectedCam(camId);
+    try {
+      await fetch(
+        `${STREAM_URL}/switch_camera?camera_id=${encodeURIComponent(camId)}`,
+        { method: "POST" }
+      );
+    } catch (err) {
+      console.warn("[CamSwitch] Could not reach stream server:", err);
+    } finally {
+      // Give the stream server ~1.5s to open the new capture device before
+      // allowing another switch (avoids rapid double-clicks)
+      setTimeout(() => setSwitching(false), 1500);
+    }
+  }
 
   // Live ticking 24-hour clock that updates every second
   useEffect(() => {
@@ -136,21 +156,24 @@ export default function LiveCameraPanel({
         <div className="cam-selector-tabs">
           <button
             className={`cam-tab ${selectedCam === "camera_01" ? "active-cam" : ""}`}
-            onClick={() => setSelectedCam("camera_01")}
+            onClick={() => switchCamera("camera_01")}
+            disabled={switching}
           >
             <Icon name="video" size={14} /> CAM-01 (Play Area)
           </button>
           <button
-            className={`cam-tab ${selectedCam === "camera_02" ? "active-cam" : ""}`}
-            onClick={() => setSelectedCam("camera_02")}
+            className={`cam-tab ${selectedCam === "camera_02" ? "active-cam" : ""} ${switching && selectedCam === "camera_02" ? "cam-tab-switching" : ""}`}
+            onClick={() => switchCamera("camera_02")}
+            disabled={switching}
           >
-            <Icon name="video" size={14} /> CAM-02 (Classroom)
+            <Icon name="video" size={14} /> CAM-02 (Classroom){switching && selectedCam === "camera_02" ? " ⟳" : ""}
           </button>
           <button
-            className={`cam-tab ${selectedCam === "camera_03" ? "active-cam" : ""}`}
-            onClick={() => setSelectedCam("camera_03")}
+            className={`cam-tab ${selectedCam === "camera_03" ? "active-cam" : ""} ${switching && selectedCam === "camera_03" ? "cam-tab-switching" : ""}`}
+            onClick={() => switchCamera("camera_03")}
+            disabled={switching}
           >
-            <Icon name="video" size={14} /> CAM-03 (Gate)
+            <Icon name="video" size={14} /> CAM-03 (Gate){switching && selectedCam === "camera_03" ? " ⟳" : ""}
           </button>
         </div>
 

@@ -1,23 +1,37 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import LoginPage from "./LoginPage";
-import { Icon } from "./components/Icons";
+import { Icon, ChildSafetyLogo } from "./components/Icons";
 import { soundManager } from "./components/AudioAlerts";
 import AnalyticsCharts from "./components/AnalyticsCharts";
 import LiveCameraPanel from "./components/LiveCameraPanel";
 import AttendanceView from "./components/AttendanceView";
 import NotificationAuditView from "./components/NotificationAuditView";
 import SystemDiagnosticsView from "./components/SystemDiagnosticsView";
+import VideoUploadAnalyzer from "./components/VideoUploadAnalyzer";
+import { API_URL, STREAM_URL } from "./config";
 import "./App.css";
 
-const API_URL = "http://127.0.0.1:8000";
-const STREAM_URL = "http://127.0.0.1:8001";
-
 function App() {
-  const [userContact, setUserContact] = useState(() => localStorage.getItem("saraathi_user") || "");
-  const [isLoggedIn, setIsLoggedIn] = useState(() => !!localStorage.getItem("saraathi_user"));
+  // Always start from login page on every fresh app launch
+  localStorage.removeItem("saraathi_user");
+  localStorage.removeItem("saraathi_role");
+  const [userContact, setUserContact] = useState("");
+  const [userRole, setUserRole] = useState("admin");
+  const [userName, setUserName] = useState("");
+  const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const isAdmin = userRole === "admin";
   const [activeTab, setActiveTab] = useState("overview"); // overview, analytics, attendance, notifications, diagnostics
   const [theme, setTheme] = useState(() => localStorage.getItem("saraathi_theme") || "dark");
   const [isMuted, setIsMuted] = useState(() => soundManager.isMuted());
+  const [buzzerActive, setBuzzerActive] = useState(false);
+
+  const seenHazardIdsRef = useRef(new Set());
+  const buzzerSilencedRef = useRef(false);
+  const isLoggedInRef = useRef(isLoggedIn);
+
+  useEffect(() => {
+    isLoggedInRef.current = isLoggedIn;
+  }, [isLoggedIn]);
 
   const [events, setEvents] = useState([]);
   const [status, setStatus] = useState("Connecting...");
@@ -51,8 +65,39 @@ function App() {
     const nextMuted = !isMuted;
     setIsMuted(nextMuted);
     soundManager.setMuted(nextMuted);
-    if (!nextMuted) soundManager.playSonar();
+    if (nextMuted) {
+      setBuzzerActive(false);
+    } else {
+      soundManager.unlock();
+      soundManager.playSonar();
+    }
   }
+
+  function silenceBuzzer() {
+    buzzerSilencedRef.current = true;
+    setBuzzerActive(false);
+    soundManager.stopBuzzer();
+  }
+
+  function testBuzzer() {
+    if (isMuted) {
+      setIsMuted(false);
+      soundManager.setMuted(false);
+    }
+    soundManager.unlock();
+    soundManager.playBuzzer("violence_detected");
+  }
+
+  // Unlock browser Web Audio on first user interaction so alarms play immediately
+  useEffect(() => {
+    const handleUnlock = () => soundManager.unlock();
+    window.addEventListener("pointerdown", handleUnlock, { once: true });
+    window.addEventListener("keydown", handleUnlock, { once: true });
+    return () => {
+      window.removeEventListener("pointerdown", handleUnlock);
+      window.removeEventListener("keydown", handleUnlock);
+    };
+  }, []);
 
   // Sync active user session to backend
   useEffect(() => {
@@ -60,10 +105,10 @@ function App() {
       fetch(`${API_URL}/auth/session`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: userContact }),
+        body: JSON.stringify({ email: userContact, role: userRole, full_name: userName }),
       }).catch(() => {});
     }
-  }, [userContact]);
+  }, [userContact, userRole, userName]);
 
   // Detect and synchronize real device GPS location from browser
   useEffect(() => {
@@ -106,15 +151,26 @@ function App() {
     }
   }, [isLoggedIn]);
 
-  function onLoginSuccess(email) {
-    const cleanEmail = email.trim().toLowerCase();
+  function onLoginSuccess(authData) {
+    const rawEmail = typeof authData === "string" ? authData : authData?.email || "";
+    const nextRole = (typeof authData === "object" && authData?.role ? authData.role : "admin").toLowerCase();
+    const nextName = typeof authData === "object" && authData?.full_name ? authData.full_name : "";
+    const cleanEmail = rawEmail.trim().toLowerCase();
+
     setUserContact(cleanEmail);
+    setUserRole(nextRole);
+    setUserName(nextName);
     setIsLoggedIn(true);
+    setActiveTab("overview");
     setEvents([]);
+    seenHazardIdsRef.current.clear();
+    buzzerSilencedRef.current = false;
+    setBuzzerActive(false);
+    soundManager.unlock();
     fetch(`${API_URL}/auth/session`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: cleanEmail }),
+      body: JSON.stringify({ email: cleanEmail, role: nextRole, full_name: nextName }),
     }).catch(() => {});
     setTimeout(fetchEvents, 300);
     soundManager.playResolve();
@@ -125,6 +181,10 @@ function App() {
     try {
       await fetch(`${API_URL}/events/reset`, { method: "POST" });
       setEvents([]);
+      seenHazardIdsRef.current.clear();
+      buzzerSilencedRef.current = false;
+      setBuzzerActive(false);
+      soundManager.stopBuzzer();
       setDispatchAlertMsg("Database reset successfully. Starting clean session.");
       setTimeout(() => setDispatchAlertMsg(""), 5000);
       soundManager.playResolve();
@@ -138,7 +198,15 @@ function App() {
       await fetch(`${API_URL}/auth/logout`, { method: "POST" });
     } catch {}
     localStorage.removeItem("saraathi_user");
+    localStorage.removeItem("saraathi_role");
+    seenHazardIdsRef.current.clear();
+    buzzerSilencedRef.current = false;
+    setBuzzerActive(false);
+    soundManager.stopBuzzer();
     setUserContact("");
+    setUserRole("admin");
+    setUserName("");
+    setActiveTab("overview");
     setIsLoggedIn(false);
     setEvents([]);
   }
@@ -181,6 +249,8 @@ function App() {
       } catch {}
     }
     soundManager.playResolve();
+    setDispatchAlertMsg(`All ${pending.length} pending incident(s) resolved and confirmed.`);
+    setTimeout(() => setDispatchAlertMsg(""), 6000);
     fetchEvents();
   }
 
@@ -227,12 +297,28 @@ function App() {
       setError("");
       setLastUpdated(new Date());
 
-      // Emergency audio trigger if unreviewed violence or fire is active
-      const hasCriticalAlert = newEvents.some(
-        (e) => e.review_status === "pending_review" && (e.event_type === "violence_detected" || e.event_type === "fire_detected")
-      );
-      if (hasCriticalAlert) {
-        soundManager.playEmergency();
+      // Buzzer trigger for Violence, Fire, and Smoke detections (both new auto-resolved & pending)
+      const hazardTypes = new Set(["violence_detected", "fire_detected", "smoke_detected"]);
+      const hazardEvents = newEvents.filter((e) => hazardTypes.has(e.event_type));
+      const newHazard = hazardEvents.find((e) => !seenHazardIdsRef.current.has(e.id));
+
+      for (const e of hazardEvents) {
+        seenHazardIdsRef.current.add(e.id);
+      }
+
+      const pendingHazard = hazardEvents.find((e) => e.review_status === "pending_review");
+
+      if (isLoggedInRef.current) {
+        if (newHazard) {
+          buzzerSilencedRef.current = false;
+          setBuzzerActive(true);
+          soundManager.playBuzzer(newHazard.event_type);
+        } else if (pendingHazard && !buzzerSilencedRef.current) {
+          setBuzzerActive(true);
+          soundManager.playBuzzer(pendingHazard.event_type);
+        } else if (!pendingHazard) {
+          setBuzzerActive(false);
+        }
       }
     } catch (err) {
       setStatus("Disconnected");
@@ -260,7 +346,7 @@ function App() {
     fetchEvents();
     checkStream();
 
-    const eventTimer = setInterval(fetchEvents, 5000);
+    const eventTimer = setInterval(fetchEvents, 3000);
     const streamTimer = setInterval(checkStream, 3000);
     const autoEscalateTimer = setInterval(() => {
       fetch(`${API_URL}/events/check-auto-escalate`, { method: "POST" }).catch(() => {});
@@ -315,6 +401,7 @@ function App() {
     (e) => e.review_status === "pending_review" && (
       e.event_type === "violence_detected" ||
       e.event_type === "fire_detected" ||
+      e.event_type === "smoke_detected" ||
       e.event_type === "unknown_person"
     )
   );
@@ -329,14 +416,14 @@ function App() {
       <header className="sentinel-header">
         <div className="header-brand-block">
           <div className="brand-shield-wrapper">
-            <Icon name="shieldCheck" size={28} color="#00f2fe" />
+            <ChildSafetyLogo size={30} />
             <span className="brand-radar-ping" />
           </div>
           <div>
             <div className="brand-super-tag">
-              <span>SENTINEL AI</span> • AUTONOMOUS CHILD SAFETY
+              <span>CHILD SAFETY</span> • AI SENTINEL
             </div>
-            <h1 className="brand-title">Saarthi Command Center</h1>
+            <h1 className="brand-title">SAARTHI</h1>
           </div>
         </div>
 
@@ -348,6 +435,14 @@ function App() {
           >
             <Icon name="video" size={16} /> Mission Control
           </button>
+          {isAdmin && (
+            <button
+              className={`nav-tab ${activeTab === "video_analysis" ? "active-nav-tab" : ""}`}
+              onClick={() => setActiveTab("video_analysis")}
+            >
+              <Icon name="upload" size={16} /> Upload Video
+            </button>
+          )}
           <button
             className={`nav-tab ${activeTab === "analytics" ? "active-nav-tab" : ""}`}
             onClick={() => setActiveTab("analytics")}
@@ -366,16 +461,27 @@ function App() {
           >
             <Icon name="bell" size={16} /> Dispatch Audit
           </button>
-          <button
-            className={`nav-tab ${activeTab === "diagnostics" ? "active-nav-tab" : ""}`}
-            onClick={() => setActiveTab("diagnostics")}
-          >
-            <Icon name="cpu" size={16} /> Diagnostics
-          </button>
+          {isAdmin && (
+            <button
+              className={`nav-tab ${activeTab === "diagnostics" ? "active-nav-tab" : ""}`}
+              onClick={() => setActiveTab("diagnostics")}
+            >
+              <Icon name="cpu" size={16} /> Diagnostics
+            </button>
+          )}
         </nav>
 
         {/* RIGHT SYSTEM CONTROLS */}
         <div className="header-right-controls">
+          {/* Test Buzzer Button */}
+          <button
+            className="icon-ctrl-btn"
+            onClick={testBuzzer}
+            title="Test Hazard Buzzer Sound"
+          >
+            <Icon name="bell" size={17} />
+          </button>
+
           {/* Audio Alert Toggle */}
           <button
             className={`icon-ctrl-btn ${isMuted ? "muted-btn" : ""}`}
@@ -405,10 +511,15 @@ function App() {
             <div className="operator-avatar">
               <Icon name="user" size={14} />
             </div>
-            <span className="operator-name">{userContact}</span>
-            <button className="pill-action-btn" onClick={handleManualReset} title="Clear history and reset session">
-              <Icon name="trash" size={13} />
-            </button>
+            <span className={`role-header-tag ${isAdmin ? "role-admin-tag" : "role-receiver-tag"}`}>
+              {userRole.toUpperCase()}
+            </span>
+            <span className="operator-name">{userName || userContact}</span>
+            {isAdmin && (
+              <button className="pill-action-btn" onClick={handleManualReset} title="Clear history and reset session">
+                <Icon name="trash" size={13} />
+              </button>
+            )}
             <button className="pill-action-btn logout-pill-btn" onClick={handleLogout} title="Sign Out">
               <Icon name="logout" size={13} />
             </button>
@@ -424,11 +535,21 @@ function App() {
         </div>
       )}
 
-      {/* DISPATCH TOAST NOTIFICATION */}
+      {/* DISPATCH TOAST NOTIFICATION — fixed overlay, always visible */}
       {dispatchAlertMsg && (
-        <div className="sentinel-toast-banner">
+        <div className="dispatch-toast-fixed">
           <Icon name="checkCircle" size={18} />
           <span>{dispatchAlertMsg}</span>
+        </div>
+      )}
+
+      {/* ROLE INFO BANNER FOR GUARDIAN / PARENT / PRINCIPAL */}
+      {!isAdmin && (
+        <div className="sentinel-toast-banner recipient-role-banner">
+          <Icon name="mail" size={17} />
+          <span>
+            Signed in as <strong>{userRole.toUpperCase()}</strong> ({userContact}) — Automated safety alert emails from <strong>Admin</strong> are routed to your inbox.
+          </span>
         </div>
       )}
 
@@ -442,9 +563,16 @@ function App() {
             <strong>CRITICAL SAFETY EMERGENCY PENDING REVIEW ({criticalPending.length} Incident{criticalPending.length > 1 ? "s" : ""})</strong>
             <p>Immediate child safety intervention required. Multi-channel dispatches (SMS/Email) deployed.</p>
           </div>
-          <button className="alarm-resolve-btn" onClick={resolveAllPending}>
-            <Icon name="shieldCheck" size={16} /> Acknowledge & Resolve All
-          </button>
+          <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
+            {buzzerActive && !isMuted && (
+              <button className="alarm-resolve-btn" onClick={silenceBuzzer} title="Silence emergency buzzer">
+                <Icon name="volumeX" size={16} /> Silence Buzzer
+              </button>
+            )}
+            <button className="alarm-resolve-btn" onClick={resolveAllPending}>
+              <Icon name="shieldCheck" size={16} /> Acknowledge & Resolve All
+            </button>
+          </div>
         </div>
       )}
 
@@ -828,6 +956,28 @@ function App() {
           </div>
         )}
 
+        {/* TAB 1B: UPLOADED VIDEO VIOLENCE ANALYZER (ADMIN) */}
+        {activeTab === "video_analysis" && isAdmin && (
+          <VideoUploadAnalyzer
+            API_URL={API_URL}
+            userContact={userContact}
+            onEventCreated={(analysisData) => {
+              if (analysisData?.event_id) {
+                seenHazardIdsRef.current.add(analysisData.event_id);
+              }
+              fetchEvents();
+              if (analysisData?.email_sent && analysisData?.email_recipient) {
+                setDispatchAlertMsg(
+                  `Violence detected in uploaded video! Alert email sent to ${analysisData.email_recipient}`
+                );
+                setTimeout(() => setDispatchAlertMsg(""), 6500);
+              }
+            }}
+            onNavigateTab={(tab) => setActiveTab(tab)}
+            onPreviewPhoto={(url) => setSelectedPhotoUrl(url)}
+          />
+        )}
+
         {/* TAB 2: VISUAL ANALYTICS & TRENDS */}
         {activeTab === "analytics" && (
           <AnalyticsCharts events={events} />
@@ -840,11 +990,11 @@ function App() {
 
         {/* TAB 4: DISPATCH AUDIT RECEIPTS */}
         {activeTab === "notifications" && (
-          <NotificationAuditView API_URL={API_URL} userContact={userContact} />
+          <NotificationAuditView API_URL={API_URL} userContact={userContact} userRole={userRole} />
         )}
 
-        {/* TAB 5: AI ENGINE & SYSTEM DIAGNOSTICS */}
-        {activeTab === "diagnostics" && (
+        {/* TAB 5: AI ENGINE & SYSTEM DIAGNOSTICS (ADMIN) */}
+        {activeTab === "diagnostics" && isAdmin && (
           <SystemDiagnosticsView
             API_URL={API_URL}
             STREAM_URL={STREAM_URL}
@@ -869,7 +1019,7 @@ function App() {
         <div className="modal-backdrop" onClick={() => setSelectedPhotoUrl(null)}>
           <div className="modal-dialog photo-modal-dialog" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h3>Captured Unknown Person Visual Evidence (&gt;10s Loitering)</h3>
+              <h3>Captured Incident Visual Evidence</h3>
               <button className="modal-close-btn" onClick={() => setSelectedPhotoUrl(null)}>✕</button>
             </div>
             <div className="photo-modal-body">

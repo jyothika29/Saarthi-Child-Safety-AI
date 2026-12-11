@@ -5,7 +5,15 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
-const pythonExe = path.join(rootDir, "venv", "Scripts", "python.exe");
+
+// Ensure portable node is available in process PATH
+const nodeDir = path.join(rootDir, ".node");
+if (fs.existsSync(nodeDir)) {
+  process.env.PATH = `${nodeDir};${process.env.PATH}`;
+}
+
+const venvPython = path.join(rootDir, "venv", "Scripts", "python.exe");
+const pythonExe = fs.existsSync(venvPython) ? venvPython : "python";
 
 console.log("\x1b[36m%s\x1b[0m", "=======================================================");
 console.log("\x1b[36m%s\x1b[0m", "🚀 SAARTHI AI - STARTING DATABASE, BACKEND & FRONTEND");
@@ -151,13 +159,14 @@ async function boot() {
   await waitForHttp("http://127.0.0.1:8001/stream_health", "AI Camera Stream Engine (/stream_health)", 40, 1000);
 
   // Step 3: Start Vite Frontend (Port 5173)
-  const npxCmd = process.platform === "win32" ? "npx.cmd" : "npx";
-  startProcess(
-    "Frontend (Vite)",
-    npxCmd,
-    ["vite"],
-    __dirname
-  );
+  const nodeExe = path.join(nodeDir, "node.exe");
+  const viteJs = path.join(__dirname, "node_modules", "vite", "bin", "vite.js");
+  if (fs.existsSync(nodeExe) && fs.existsSync(viteJs)) {
+    startProcess("Frontend (Vite)", nodeExe, [viteJs], __dirname);
+  } else {
+    const npxCmd = process.platform === "win32" ? "npx.cmd" : "npx";
+    startProcess("Frontend (Vite)", npxCmd, ["vite"], __dirname);
+  }
 
   // Wait until Vite dev server is serving index.html
   await waitForHttp("http://localhost:5173", "Vite Frontend Server (Port 5173)", 25, 800);
