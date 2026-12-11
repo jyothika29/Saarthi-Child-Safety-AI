@@ -1484,6 +1484,9 @@ async def analyze_uploaded_video(
             tmp.write(video_bytes)
             tmp_path = Path(tmp.name)
 
+        # Release uploaded request buffers before running PyTorch inference
+        del body, video_bytes
+
         analysis = await run_in_threadpool(
             analyze_video_file,
             video_path=tmp_path,
@@ -1495,6 +1498,9 @@ async def analyze_uploaded_video(
         raise HTTPException(status_code=400, detail=str(ve))
     except FileNotFoundError as fnf:
         raise HTTPException(status_code=500, detail=str(fnf))
+    except Exception as exc:
+        print(f"[VIDEO ANALYZE ERROR] {type(exc).__name__}: {exc}")
+        raise HTTPException(status_code=500, detail=f"Video analysis error: {exc}")
     finally:
         if tmp_path and tmp_path.exists():
             try:

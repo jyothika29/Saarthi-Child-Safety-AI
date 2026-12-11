@@ -4,10 +4,11 @@ from torchvision.models import resnet18, ResNet18_Weights
 
 
 class ViolenceModel(nn.Module):
-    def __init__(self, hidden_size=256):
+    def __init__(self, hidden_size=256, pretrained_backbone=True):
         super().__init__()
 
-        backbone = resnet18(weights=ResNet18_Weights.DEFAULT)
+        weights = ResNet18_Weights.DEFAULT if pretrained_backbone else None
+        backbone = resnet18(weights=weights)
         self.feature_extractor = nn.Sequential(*list(backbone.children())[:-1])
 
         for param in self.feature_extractor.parameters():

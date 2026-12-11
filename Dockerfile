@@ -18,6 +18,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TORCH_HOME=/app/.cache/torch \
     OMP_NUM_THREADS=1 \
     MKL_NUM_THREADS=1 \
+    MALLOC_ARENA_MAX=2 \
     PORT=7860
 
 WORKDIR /app
@@ -33,11 +34,6 @@ RUN pip install --no-cache-dir -r backend/requirements-cloud.txt
 RUN mkdir -p /app/AIengine
 COPY AIengine/violence_model.py ./AIengine/violence_model.py
 COPY AIengine/violence_model_improved_best.pth ./AIengine/violence_model_improved_best.pth
-COPY AIengine/resnet18-f37072fd.pth ./AIengine/resnet18-f37072fd.pth
-
-# Pre-populate Torch Hub cache with bundled ResNet18 weights
-RUN mkdir -p /app/.cache/torch/hub/checkpoints && \
-    cp /app/AIengine/resnet18-f37072fd.pth /app/.cache/torch/hub/checkpoints/resnet18-f37072fd.pth
 
 # Copy backend code and models
 COPY backend/ ./backend/

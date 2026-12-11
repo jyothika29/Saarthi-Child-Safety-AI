@@ -13,6 +13,7 @@ windows, combining:
 """
 
 import gc
+import os
 import secrets
 import sys
 import threading
@@ -23,7 +24,6 @@ from typing import Optional
 import cv2
 import numpy as np
 import torch
-import torchvision.transforms as transforms
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 AIENGINE_DIR = PROJECT_ROOT / "AIengine"
@@ -39,17 +39,18 @@ DEFAULT_THRESHOLD = 0.54
 MOTION_DIFF_THRESHOLD = 1.5     # Normalized ~20fps consecutive frame mean pixel delta
 BURST_PIXEL_PCT_THRESHOLD = 0.6 # Minimum % of pixels with delta > 20 in ~0.05s
 SMOOTHING_ALPHA = 0.65          # EMA smoothing factor across consecutive windows
-MAX_ANALYSIS_WINDOWS = 40
+MAX_ANALYSIS_WINDOWS = 18 if os.getenv("RENDER") else 40
 
-TRANSFORM = transforms.Compose([
-    transforms.ToPILImage(),
-    transforms.Resize((IMG_SIZE, IMG_SIZE)),
-    transforms.ToTensor(),
-    transforms.Normalize(
-        mean=[0.485, 0.456, 0.406],
-        std=[0.229, 0.224, 0.225],
-    ),
-])
+IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 1, 1, 3)
+IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 1, 1, 3)
+
+
+def _frames_to_tensor(frames_uint8: list[np.ndarray]) -> torch.Tensor:
+    """Converts a list of (H, W, 3) RGB uint8 frames to normalized [N, 3, H, W] tensor."""
+    arr = np.stack(frames_uint8).astype(np.float32) / 255.0
+    arr = (arr - IMAGENET_MEAN) / IMAGENET_STD
+    arr = np.transpose(arr, (0, 3, 1, 2))
+    return torch.from_numpy(np.ascontiguousarray(arr))
 
 _model_lock = threading.Lock()
 _cached_model: Optional[ViolenceModel] = None
@@ -65,16 +66,24 @@ def get_violence_model(checkpoint_path: Path = DEFAULT_CHECKPOINT) -> tuple[Viol
             return _cached_model, _cached_device
 
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        if device.type == "cpu":
+            try:
+                torch.set_num_threads(1)
+                torch.set_num_interop_threads(1)
+            except RuntimeError:
+                pass
         if not checkpoint_path.exists():
             raise FileNotFoundError(f"Violence model checkpoint not found: {checkpoint_path}")
 
-        model = ViolenceModel().to(device)
+        model = ViolenceModel(pretrained_backbone=False).to(device)
         checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
         if "model_state_dict" in checkpoint:
             model.load_state_dict(checkpoint["model_state_dict"])
         else:
             model.load_state_dict(checkpoint)
         model.eval()
+        del checkpoint
+        gc.collect()
 
         _cached_model = model
         _cached_device = device
@@ -305,22 +314,36 @@ def analyze_video_file(
             **motion_info,
         })
 
-    # Streamed mini-batch PyTorch inference to keep peak RAM low on free cloud tiers
-    raw_probs: list[float] = []
-    batch_size = 2
-    with torch.no_grad():
-        for i in range(0, len(window_sampled_indices), batch_size):
-            batch_clips = [
-                torch.stack([TRANSFORM(rgb_frames_uint8[int(idx)]) for idx in s_idx])
-                for s_idx in window_sampled_indices[i : i + batch_size]
-            ]
-            batch = torch.stack(batch_clips).to(device)
-            logits = model(batch)
-            probs = torch.softmax(logits, dim=1)[:, 1].cpu().tolist()
-            raw_probs.extend(float(p) for p in probs)
-            del batch, batch_clips, logits
+    # Deduplicate frame feature extraction across overlapping windows and process
+    # ResNet18 in small 4-frame micro-batches to minimize peak RAM on free 512MB hosts.
+    unique_indices = sorted({int(idx) for s_idx in window_sampled_indices for idx in s_idx})
+    frame_features: dict[int, torch.Tensor] = {}
 
+    with torch.inference_mode():
+        feat_chunk_size = 4
+        for i in range(0, len(unique_indices), feat_chunk_size):
+            chunk_ids = unique_indices[i : i + feat_chunk_size]
+            imgs = _frames_to_tensor([rgb_frames_uint8[idx] for idx in chunk_ids]).to(device)
+            feats = model.feature_extractor(imgs).flatten(1).cpu()
+            for idx, feat in zip(chunk_ids, feats):
+                frame_features[idx] = feat
+            del imgs, feats
+
+    # Free raw frame buffers before LSTM classification
     del rgb_frames_uint8, gray_frames
+    gc.collect()
+
+    raw_probs: list[float] = []
+    with torch.inference_mode():
+        for s_idx in window_sampled_indices:
+            seq_feat = torch.stack([frame_features[int(idx)] for idx in s_idx]).unsqueeze(0).to(device)
+            _, (hidden, _) = model.lstm(seq_feat)
+            logits = model.classifier(hidden[-1])
+            prob = torch.softmax(logits, dim=1)[0, 1].item()
+            raw_probs.append(float(prob))
+            del seq_feat, hidden, logits
+
+    del frame_features
     gc.collect()
 
     # Apply motion gating, scene-cut gating, and temporal EMA smoothing
